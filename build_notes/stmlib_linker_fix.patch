@@ -1,0 +1,12 @@
+diff --git a/linker_scripts/stm32f4xx_flash_application_large.ld b/linker_scripts/stm32f4xx_flash_application_large.ld
+index a13c2bf..a0125a6 100644
+--- a/linker_scripts/stm32f4xx_flash_application_large.ld
++++ b/linker_scripts/stm32f4xx_flash_application_large.ld
+@@ -94,6 +94,7 @@ SECTIONS
+     . = ALIGN(16);
+   } >CCMRAM
+  
++/DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) }
+   DISCARD :
+   {
+     libc.a ( * )

@@ -12,8 +12,9 @@ ENGINE_FLAGS = -fno-exceptions -fno-rtti
 BUILD = build/euclid_test
 HEADERS = $(wildcard marbles/euclid/*.h)
 
-all: $(BUILD)/euclid_test
+all: $(BUILD)/euclid_test $(BUILD)/clock_test
 	./$(BUILD)/euclid_test
+	./$(BUILD)/clock_test
 
 $(BUILD)/euclid_pattern.o: marbles/euclid/euclid_pattern.cc $(HEADERS)
 	mkdir -p $(BUILD)
@@ -24,6 +25,13 @@ $(BUILD)/euclid_test.o: marbles/euclid/test/euclid_test.cc $(HEADERS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/euclid_test: $(BUILD)/euclid_pattern.o $(BUILD)/euclid_test.o
+	$(CXX) $^ -o $@
+
+$(BUILD)/clock_test.o: marbles/euclid/test/clock_test.cc $(HEADERS)
+	mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/clock_test: $(BUILD)/clock_test.o
 	$(CXX) $^ -o $@
 
 clean:

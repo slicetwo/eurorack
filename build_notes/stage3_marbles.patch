@@ -1,0 +1,91 @@
+--- a/marbles/marbles.cc	2026-11-20 22:22:04.832420611 +0000
++++ b/marbles/marbles.cc	2026-11-20 22:22:04.843607839 +0000
+@@ -38,6 +38,8 @@
+ #include "marbles/random/t_generator.h"
+ #include "marbles/random/x_y_generator.h"
+ 
++#include "marbles/euclid/stage3_signals.h"
++
+ #include "marbles/clock_self_patching_detector.h"
+ #include "marbles/cv_reader.h"
+ #include "marbles/io_buffer.h"
+@@ -51,6 +53,11 @@
+ #include "stmlib/dsp/hysteresis_quantizer.h"
+ #include "stmlib/dsp/units.h"
+ 
++// Stage 3 proof-of-life build: drives all seven outputs with a fixed test
++// pattern instead of the random generators. Comment this line out to get
++// the original behaviour back.
++#define EUCLID_STAGE3 1
++
+ #define PROFILE_INTERRUPT 0
+ #define PROFILE_RENDER 0
+ 
+@@ -416,6 +423,46 @@
+   }
+ }
+ 
++#ifdef EUCLID_STAGE3
++euclid::Stage3Signals stage3_signals;
++bool stage3_ready = false;
++
++// Stage 3 proof-of-life: all seven outputs carry the fixed test pattern from
++// euclid/stage3_signals.h. T1 to T3 use the gate outputs (with the same
++// 2-sample delay the original uses so they line up with the DAC outputs).
++// X1 to X3 and Y are driven through the DAC at 0 V (low) and +5 V (high).
++void ProcessStage3(IOBuffer::Block* block, size_t size) {
++  float stage3_parameters[kNumParameters];
++  GateFlags stage3_hidden_gates[kNumParameters];
++  // Keep the CV reader running so the user interface stays consistent.
++  cv_reader.Process(
++      false, &block->adc_value[0], stage3_parameters, stage3_hidden_gates);
++
++  if (!stage3_ready) {
++    stage3_signals.Init();
++    stage3_ready = true;
++  }
++
++  for (size_t i = 0; i < size; ++i) {
++    const uint8_t bits = stage3_signals.Next();
++    block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
++    block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;
++    block->gate_output[2][i + kGateDelay] = (bits & 0x04) != 0;
++    block->cv_output[1][i] = DacCode(1, (bits & 0x08) ? 5.0f : 0.0f);
++    block->cv_output[2][i] = DacCode(2, (bits & 0x10) ? 5.0f : 0.0f);
++    block->cv_output[3][i] = DacCode(3, (bits & 0x20) ? 5.0f : 0.0f);
++    block->cv_output[0][i] = DacCode(0, (bits & 0x40) ? 5.0f : 0.0f);
++  }
++
++  for (size_t i = 0; i < kNumGateOutputs; ++i) {
++    for (size_t j = 0; j < kGateDelay; ++j) {
++      block->gate_output[i][j] = gate_delay_tail[i][j];
++      gate_delay_tail[i][j] = block->gate_output[i][size + j];
++    }
++  }
++}
++#endif  // EUCLID_STAGE3
++
+ void Init() {
+   System sys;
+   sys.Init(true);
+@@ -464,6 +511,10 @@
+   Init();
+   while (1) {
+     ui.DoEvents();
++#ifdef EUCLID_STAGE3
++    io_buffer.Process(&ProcessStage3);
++#else
+     io_buffer.Process(ui.output_test_mode() ? &ProcessTest : &Process);
++#endif
+   }
+ }
+--- a/marbles/makefile	2026-11-20 22:22:04.832456126 +0000
++++ b/marbles/makefile	2026-11-20 22:22:04.843763022 +0000
+@@ -38,6 +38,7 @@
+ # Packages to build
+ TARGET         = marbles
+ PACKAGES       = marbles \
++		marbles/euclid \
+ 		marbles/drivers \
+ 		marbles/ramp \
+ 		marbles/random \

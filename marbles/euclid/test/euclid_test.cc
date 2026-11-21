@@ -18,6 +18,7 @@
 #include "marbles/euclid/euclid_pattern.h"
 #include "marbles/euclid/gate_engine.h"
 #include "marbles/euclid/gate_length.h"
+#include "marbles/euclid/stage3_signals.h"
 
 using namespace marbles::euclid;
 
@@ -474,6 +475,58 @@ static void TestSpeedingClock() {
   }
 }
 
+// Stage 3 proof-of-life signals: counts, timing and alignment of all seven
+// outputs over several pattern repeats.
+static void TestStage3Signals() {
+  Stage3Signals sig;
+  sig.Init();
+  const uint32_t pattern = Stage3Signals::kInterval * Stage3Signals::kPatternSteps;
+  const int repeats = 6;
+  const uint32_t total = pattern * repeats;
+
+  int rises[7] = {0};
+  uint32_t high_samples[7] = {0};
+  uint32_t first_rise[7];
+  uint32_t run[7] = {0};
+  bool prev[7] = {false};
+  for (int i = 0; i < 7; ++i) first_rise[i] = 0xffffffffu;
+  uint32_t min_run = 0xffffffffu, max_run = 0;
+  int bad_start = 0;
+
+  for (uint32_t s = 0; s < total; ++s) {
+    const uint8_t bits = sig.Next();
+    for (int c = 0; c < 7; ++c) {
+      const bool v = (bits >> c) & 1;
+      if (v) {
+        ++high_samples[c];
+        ++run[c];
+      }
+      if (v && !prev[c]) {
+        ++rises[c];
+        if (first_rise[c] == 0xffffffffu) first_rise[c] = s;
+        // Every rising edge must fall on a step boundary.
+        if (s % Stage3Signals::kInterval != 0) ++bad_start;
+      }
+      if (!v && prev[c] && c < 6) {
+        if (run[c] < min_run) min_run = run[c];
+        if (run[c] > max_run) max_run = run[c];
+      }
+      if (!v) run[c] = 0;
+      prev[c] = v;
+    }
+  }
+  for (int c = 0; c < 6; ++c) {
+    CHECK(rises[c] == (c + 1) * repeats,
+          "stage 3 channel %d: %d gates, expected %d", c + 1, rises[c], (c + 1) * repeats);
+    CHECK(first_rise[c] == 0, "stage 3 channel %d first gate at sample %u, expected 0", c + 1, first_rise[c]);
+  }
+  // Master clock: one rise per step, high half of the time.
+  CHECK(rises[6] == Stage3Signals::kPatternSteps * repeats, "stage 3 master: %d rises", rises[6]);
+  CHECK(high_samples[6] == total / 2, "stage 3 master high for %u of %u samples", high_samples[6], total);
+  CHECK(bad_start == 0, "stage 3: %d gates started off a step boundary", bad_start);
+  CHECK(min_run == 4000 && max_run == 4000, "stage 3 gate lengths %u to %u samples, expected 4000", min_run, max_run);
+}
+
 int main() {
   TestKnownPatterns();
   TestAllPatterns();
@@ -484,6 +537,7 @@ int main() {
   TestStagedChanges();
   TestGroupIndependence();
   TestSpeedingClock();
+  TestStage3Signals();
   for (uint32_t seed = 1; seed <= 60; ++seed) TestSimulation(seed, false);
   for (uint32_t seed = 100; seed <= 160; ++seed) TestSimulation(seed, true);
 

@@ -38,6 +38,12 @@
 #include "marbles/random/t_generator.h"
 #include "marbles/random/x_y_generator.h"
 
+#include "marbles/euclid/clock_manager.h"
+#include "marbles/euclid/euclid_channel.h"
+#include "marbles/euclid/gate_engine.h"
+#include "marbles/euclid/knob_maps.h"
+#include "marbles/euclid/stage3_signals.h"
+
 #include "marbles/clock_self_patching_detector.h"
 #include "marbles/cv_reader.h"
 #include "marbles/io_buffer.h"
@@ -50,6 +56,14 @@
 #include "stmlib/dsp/dsp.h"
 #include "stmlib/dsp/hysteresis_quantizer.h"
 #include "stmlib/dsp/units.h"
+
+// Test builds. Choose at most one; with neither, the original behaviour is
+// unchanged.
+//   EUCLID_STAGE3: fixed test pattern on all seven outputs, internal clock.
+//   EUCLID_STAGE4: the same patterns, driven by the real clock system
+//                  (T and X clock inputs, internal clock, ratios).
+// #define EUCLID_STAGE3 1
+#define EUCLID_STAGE4 1
 
 #define PROFILE_INTERRUPT 0
 #define PROFILE_RENDER 0
@@ -416,6 +430,152 @@ void Process(IOBuffer::Block* block, size_t size) {
   }
 }
 
+#ifdef EUCLID_STAGE3
+euclid::Stage3Signals stage3_signals;
+bool stage3_ready = false;
+
+// Stage 3 proof-of-life: all seven outputs carry the fixed test pattern from
+// euclid/stage3_signals.h. T1 to T3 use the gate outputs (with the same
+// 2-sample delay the original uses so they line up with the DAC outputs).
+// X1 to X3 and Y are driven through the DAC at 0 V (low) and +5 V (high).
+void ProcessStage3(IOBuffer::Block* block, size_t size) {
+  float stage3_parameters[kNumParameters];
+  GateFlags stage3_hidden_gates[kNumParameters];
+  // Keep the CV reader running so the user interface stays consistent.
+  cv_reader.Process(
+      false, &block->adc_value[0], stage3_parameters, stage3_hidden_gates);
+
+  if (!stage3_ready) {
+    stage3_signals.Init();
+    stage3_ready = true;
+  }
+
+  for (size_t i = 0; i < size; ++i) {
+    const uint8_t bits = stage3_signals.Next();
+    block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
+    block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;
+    block->gate_output[2][i + kGateDelay] = (bits & 0x04) != 0;
+    block->cv_output[1][i] = DacCode(1, (bits & 0x08) ? 5.0f : 0.0f);
+    block->cv_output[2][i] = DacCode(2, (bits & 0x10) ? 5.0f : 0.0f);
+    block->cv_output[3][i] = DacCode(3, (bits & 0x20) ? 5.0f : 0.0f);
+    block->cv_output[0][i] = DacCode(0, (bits & 0x40) ? 5.0f : 0.0f);
+  }
+
+  for (size_t i = 0; i < kNumGateOutputs; ++i) {
+    for (size_t j = 0; j < kGateDelay; ++j) {
+      block->gate_output[i][j] = gate_delay_tail[i][j];
+      gate_delay_tail[i][j] = block->gate_output[i][size + j];
+    }
+  }
+}
+#endif  // EUCLID_STAGE3
+
+#ifdef EUCLID_STAGE4
+// Stage 4: the clock system. Channels 1 to 6 play fixed patterns (8 steps, 1 to
+// 6 hits). The T group (channels 1 to 3) and the X group (channels 4 to 6) get
+// their steps from euclid::ClockManager:
+//   * nothing patched: internal clock, tempo from the LENGTH knob
+//     (30 to 300 BPM, 135 at centre)
+//   * T clock patched: both groups follow it; the LENGTH knob sets the T
+//     group's ratio (/16 to x4)
+//   * T and X clocks patched: T group follows T, X group follows X
+// Y is the input clock (or the internal clock when T is empty).
+euclid::ClockManager stage4_clock;
+euclid::EuclidChannel stage4_channels[euclid::kNumChannels];
+euclid::GateEngine stage4_engine;
+bool stage4_ready = false;
+int stage4_ratio = euclid::kUnityRatio;
+bool stage4_tempo_active = true;
+bool stage4_previous_t_patched = false;
+float stage4_anchor = 0.0f;
+float stage4_applied_knob = -1.0f;
+
+void ProcessStage4(IOBuffer::Block* block, size_t size) {
+  float stage4_parameters[kNumParameters];
+  GateFlags stage4_hidden_gates[kNumParameters];
+  cv_reader.Process(
+      false, &block->adc_value[0], stage4_parameters, stage4_hidden_gates);
+
+  if (!stage4_ready) {
+    stage4_clock.Init();
+    stage4_engine.Init();
+    for (int c = 0; c < euclid::kNumChannels; ++c) {
+      stage4_channels[c].Init();
+      stage4_channels[c].SetSteps(8);
+      stage4_channels[c].SetHits(c + 1);
+      stage4_channels[c].SetRotation(0);
+    }
+    stage4_clock.set_internal_bpm(euclid::kCentreBpm);
+    stage4_ready = true;
+  }
+
+  // The LENGTH knob, once per block.
+  const bool t_patched = block->input_patched[0];
+  const float knob = cv_reader.channel(ADC_CHANNEL_DEJA_VU_LENGTH).unscaled_pot();
+  if (t_patched) {
+    stage4_ratio = euclid::RatioIndex(knob, stage4_ratio);
+    stage4_clock.set_ratio(euclid::GROUP_T, stage4_ratio);
+  } else {
+    if (stage4_previous_t_patched) {
+      // A clock was just unplugged: keep its tempo until the knob is moved.
+      stage4_tempo_active = false;
+      stage4_anchor = knob;
+    }
+    if (!stage4_tempo_active && fabsf(knob - stage4_anchor) > 0.03f) {
+      stage4_tempo_active = true;
+      stage4_ratio = euclid::kUnityRatio;
+      stage4_clock.set_ratio(euclid::GROUP_T, stage4_ratio);
+      stage4_applied_knob = -1.0f;
+    }
+    if (stage4_tempo_active && fabsf(knob - stage4_applied_knob) > 0.002f) {
+      stage4_applied_knob = knob;
+      stage4_clock.set_internal_bpm(euclid::TempoBpm(knob));
+    }
+  }
+  stage4_previous_t_patched = t_patched;
+
+  for (size_t i = 0; i < size; ++i) {
+    euclid::ClockInputs in;
+    in.t_edge = (block->input[0][i] & GATE_FLAG_RISING) != 0;
+    in.t_high = (block->input[0][i] & GATE_FLAG_HIGH) != 0;
+    in.x_edge = (block->input[1][i] & GATE_FLAG_RISING) != 0;
+    in.x_high = (block->input[1][i] & GATE_FLAG_HIGH) != 0;
+    in.t_patched = block->input_patched[0];
+    in.x_patched = block->input_patched[1];
+
+    euclid::ClockOutputs clock;
+    stage4_clock.Process(in, &clock);
+
+    for (int g = 0; g < euclid::kNumGroups; ++g) {
+      if (!clock.step[g]) continue;
+      const uint32_t length = euclid::ComputeGateLength(
+          static_cast<uint32_t>(clock.interval[g]), 50, 0, 0.0f);
+      for (int c = g * 3; c < g * 3 + 3; ++c) {
+        if (stage4_channels[c].Tick(clock.step_index[g], 0)) {
+          stage4_engine.Fire(c, length);
+        }
+      }
+    }
+    const uint8_t bits = stage4_engine.Process();
+
+    block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
+    block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;
+    block->gate_output[2][i + kGateDelay] = (bits & 0x04) != 0;
+    block->cv_output[1][i] = DacCode(1, (bits & 0x08) ? 5.0f : 0.0f);
+    block->cv_output[2][i] = DacCode(2, (bits & 0x10) ? 5.0f : 0.0f);
+    block->cv_output[3][i] = DacCode(3, (bits & 0x20) ? 5.0f : 0.0f);
+    block->cv_output[0][i] = DacCode(0, clock.master_high ? 5.0f : 0.0f);
+  }
+
+  for (size_t i = 0; i < kNumGateOutputs; ++i) {
+    for (size_t j = 0; j < kGateDelay; ++j) {
+      block->gate_output[i][j] = gate_delay_tail[i][j];
+      gate_delay_tail[i][j] = block->gate_output[i][size + j];
+    }
+  }
+}
+#endif  // EUCLID_STAGE4
+
 void Init() {
   System sys;
   sys.Init(true);
@@ -464,6 +624,12 @@ int main(void) {
   Init();
   while (1) {
     ui.DoEvents();
+#if defined(EUCLID_STAGE4)
+    io_buffer.Process(&ProcessStage4);
+#elif defined(EUCLID_STAGE3)
+    io_buffer.Process(&ProcessStage3);
+#else
     io_buffer.Process(ui.output_test_mode() ? &ProcessTest : &Process);
+#endif
   }
 }

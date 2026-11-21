@@ -38,6 +38,7 @@ UPLOAD_COMMAND  = upload_combo_jtag_erase_first
 # Packages to build
 TARGET         = marbles
 PACKAGES       = marbles \
+		marbles/euclid \
 		marbles/drivers \
 		marbles/ramp \
 		marbles/random \

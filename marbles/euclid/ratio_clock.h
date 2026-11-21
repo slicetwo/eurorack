@@ -7,6 +7,13 @@
 // between edges and inserts evenly spaced extra steps, using the measured
 // interval as its prediction. Edges that come closer together than
 // kMinEdgeGap samples are treated as glitches and ignored.
+//
+// Noise protection: once the clock's interval is known, an edge that arrives
+// far sooner than expected (under a quarter of the interval) is ignored, as is
+// any run of them, unless several such edges in a row agree with each other
+// (a real, much faster clock). This matters when a cable is pulled: for the
+// 10 to 20 ms before the module notices, the empty jack echoes the module's
+// random patch-detection signal, which looks like a burst of fast random edges.
 
 #ifndef MARBLES_EUCLID_RATIO_CLOCK_H_
 #define MARBLES_EUCLID_RATIO_CLOCK_H_
@@ -42,6 +49,11 @@ class RatioClock {
     period_ = 0.0f;
     since_edge_ = 0;
     have_edge_ = false;
+    since_raw_ = kMaxInterval;
+    candidate_ = 0.0f;
+    have_candidate_ = false;
+    reject_run_ = 0;
+    reject_interval_ = 0;
     next_sub_ = 1;
     set_ratio(kUnityRatio);
     Reset();
@@ -72,6 +84,9 @@ class RatioClock {
     since_edge_ = 0;
     next_sub_ = multiply_;
     count_ = divide_ - 1;
+    since_raw_ = kMaxInterval;
+    have_candidate_ = false;
+    reject_run_ = 0;
   }
 
   int divide() const { return divide_; }
@@ -92,17 +107,27 @@ class RatioClock {
   bool Process(bool edge) {
     bool step = false;
     if (since_edge_ < kMaxInterval) ++since_edge_;
+    if (since_raw_ < kMaxInterval) ++since_raw_;
 
     if (edge && have_edge_ && since_edge_ < kMinEdgeGap) {
       edge = false;  // glitch
     }
 
     if (edge) {
+      const uint32_t raw = since_raw_;
+      since_raw_ = 0;
       if (have_edge_ && since_edge_ < kMaxInterval) {
-        UpdatePeriod(static_cast<float>(since_edge_));
+        if (!AcceptInterval(static_cast<float>(since_edge_),
+                            static_cast<float>(raw))) {
+          edge = false;  // far too soon: noise, ignored entirely
+        }
       } else {
-        period_ = 0.0f;
+        period_ = 0.0f;  // first edge, or the clock was stopped for a long time
+        have_candidate_ = false;
       }
+    }
+
+    if (edge) {
       have_edge_ = true;
       since_edge_ = 0;
       ++count_;
@@ -124,19 +149,60 @@ class RatioClock {
  private:
   static const uint32_t kMinEdgeGap = 8;
   static const uint32_t kMaxInterval = 5 * kSampleRate;  // 5 s
+  static const int kAgreeingEdges = 8;
 
-  void UpdatePeriod(float interval) {
+  // Decide whether an edge is real. `interval` is the time since the last
+  // accepted edge, `raw` the time since the last edge of any kind. If the edge
+  // is real, update the measured period and return true.
+  bool AcceptInterval(float interval, float raw) {
     if (period_ <= 0.0f) {
       period_ = interval;
-    } else {
-      float diff = interval - period_;
-      if (diff < 0.0f) diff = -diff;
-      if (diff > 0.25f * period_) {
-        period_ = interval;  // tempo change: follow at once
-      } else {
-        period_ = 0.5f * period_ + 0.5f * interval;
-      }
+      return true;
     }
+    if (interval < 0.25f * period_ || raw < 0.1f * period_) {
+      // Much faster than the established clock, or part of a burst. Real only
+      // if several edges in a row come at about the same new, shorter interval.
+      if (reject_run_ > 0) {
+        const float ref = static_cast<float>(reject_interval_);
+        float diff = raw - ref;
+        if (diff < 0.0f) diff = -diff;
+        if (diff < 0.15f * ref && raw >= static_cast<float>(kMinEdgeGap)) {
+          ++reject_run_;
+        } else {
+          reject_run_ = 1;
+        }
+      } else {
+        reject_run_ = 1;
+      }
+      reject_interval_ = static_cast<uint32_t>(raw);
+      if (reject_run_ >= kAgreeingEdges) {
+        period_ = raw;
+        reject_run_ = 0;
+        have_candidate_ = false;
+        return true;
+      }
+      return false;
+    }
+    reject_run_ = 0;
+    float diff = interval - period_;
+    if (diff < 0.0f) diff = -diff;
+    if (diff > 0.25f * period_) {
+      // A different tempo, or a stray edge. The edge itself plays, but the
+      // tempo only changes once a second interval agrees with this one.
+      float cdiff = interval - candidate_;
+      if (cdiff < 0.0f) cdiff = -cdiff;
+      if (have_candidate_ && cdiff < 0.15f * candidate_) {
+        period_ = interval;
+        have_candidate_ = false;
+      } else {
+        candidate_ = interval;
+        have_candidate_ = true;
+      }
+    } else {
+      have_candidate_ = false;
+      period_ = 0.5f * period_ + 0.5f * interval;
+    }
+    return true;
   }
 
   int divide_;
@@ -145,6 +211,11 @@ class RatioClock {
   int next_sub_;
   float period_;
   uint32_t since_edge_;
+  uint32_t since_raw_;
+  float candidate_;
+  bool have_candidate_;
+  uint32_t reject_interval_;
+  int reject_run_;
   bool have_edge_;
 };
 

@@ -635,6 +635,70 @@ static void TestExp2AndTempoAccuracy() {
   CHECK(worst_t < 2e-4, "TempoBpm worst relative error %g", worst_t);
 }
 
+// Pulling a cable: for the 10 to 20 ms before the module notices (the patched
+// flag is still set), the empty jack echoes the module's random patch-detection
+// probe: random levels that change only at 5-sample block boundaries. The steps
+// must carry on at the old tempo, on the old beat grid, with no extra steps.
+static void TestUnplugWithProbeNoise() {
+  const int ratios[] = {kUnityRatio, 6, 4, kUnityRatio + 1, kUnityRatio + 3};
+  const uint32_t periods[] = {6400, 9600, 19200, 40000};
+  int runs = 0;
+  for (uint32_t seed = 1; seed <= 60; ++seed) {
+    Rng rng(seed * 7919);
+    const int ratio = ratios[seed % 5];
+    const uint32_t period = periods[(seed / 5) % 4];
+    const int div = kRatios[ratio].divide, mul = kRatios[ratio].multiply;
+    ClockManager cm;
+    cm.set_ratio(GROUP_T, ratio);
+    const uint32_t n_edges = 16 * div + 4;
+    EdgeTrain t = Steady(period, n_edges, 1000);
+    const uint32_t last_edge = t.edges.back();
+    const uint32_t pull = last_edge + 1 + rng.Next() % (period / 2);
+    const uint32_t noticed = pull + 200 + rng.Next() % 500;
+    std::vector<uint32_t> ticks;
+    t.Rewind();
+    bool level = false;
+    const uint32_t total = last_edge + period * (12 * div);
+    for (uint32_t s = 0; s < total; ++s) {
+      ClockInputs in;
+      in.x_edge = false; in.x_high = false; in.x_patched = false;
+      in.t_patched = s < noticed;
+      bool lv;
+      if (s < pull) {
+        in.t_edge = t.Step(s, &lv);
+        in.t_high = lv;
+      } else {
+        // Probe echo: a random level per 5-sample block.
+        bool edge = false;
+        if (s % 5 == 0) {
+          const bool next = rng.Next() & 1;
+          edge = next && !level;
+          level = next;
+        }
+        in.t_edge = edge;
+        in.t_high = level;
+      }
+      ClockOutputs out;
+      cm.Process(in, &out);
+      if (out.step[GROUP_T]) ticks.push_back(s);
+    }
+    // Step spacing after the unplug: the old step interval, to a few samples.
+    const double step_period = static_cast<double>(period) * div / mul;
+    int after = 0;
+    for (size_t i = 1; i < ticks.size(); ++i) {
+      if (ticks[i - 1] > last_edge + period) {
+        ++after;
+        const double gap = ticks[i] - ticks[i - 1];
+        CHECK(fabs(gap - step_period) <= 4.0, "seed %u ratio %d: gap %.0f, expected %.0f", seed, ratio, gap, step_period);
+      }
+    }
+    const int expected_after = static_cast<int>((12.0 * div) * mul / div) - 3;
+    CHECK(after >= expected_after - 2, "seed %u ratio %d: only %d steps after the unplug, expected about %d", seed, ratio, after, expected_after);
+    ++runs;
+  }
+  CHECK(runs == 60, "runs");
+}
+
 int main() {
   TestKnobMaps();
   TestExp2AndTempoAccuracy();
@@ -652,6 +716,7 @@ int main() {
   TestResetAndStepIndex();
   TestPatchingInAndOut();
   TestGlitchEdges();
+  TestUnplugWithProbeNoise();
   printf("%d checks, %d failures\n", g_checks, g_failures);
   if (g_failures == 0) {
     printf("ALL CLOCK TESTS PASSED\n");

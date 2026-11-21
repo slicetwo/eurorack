@@ -74,6 +74,8 @@ class ClockManager {
   }
 
   void set_internal_bpm(float bpm) { internal_.set_bpm(bpm); }
+  // The next sample starts a new internal beat (to line up with a tap).
+  void RestartInternal() { internal_.Restart(); }
   float internal_period() const { return internal_.period(); }
   void set_ratio(int group, int index) { ratio_[group].set_ratio(index); }
 

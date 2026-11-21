@@ -6,6 +6,8 @@
 #include "marbles/euclid/clock_manager.h"
 #include "marbles/euclid/control_surface.h"
 #include "marbles/euclid/rng.h"
+#include "marbles/euclid/shuffle.h"
+#include "marbles/euclid/tap_tempo.h"
 #include "marbles/euclid/euclid_channel.h"
 #include "marbles/euclid/gate_engine.h"
 #include "marbles/euclid/gate_length.h"
@@ -28,6 +30,13 @@ float libm_check_entry(float knob, uint32_t n) {
   bool buttons[kNumButtons] = {false, false, false, false, false, false, false};
   surface.Update(knobs, buttons, n);
   rng.Stir(n);
+  static ShuffleSelector selector;
+  static TapTempo tap;
+  tap.Update(n, false, knobs, true);
+  acc_extra += static_cast<float>(selector.Process(knob)) + tap.bpm() +
+      static_cast<float>(PermuteBits(static_cast<uint8_t>(n), 3));
+  engine.CutAll();
+  clock.RestartInternal();
   acc_extra = rng.Float01() + static_cast<float>(surface.page());
   float acc = TempoBpm(knob) + static_cast<float>(RatioIndex(knob, 3));
   clock.set_internal_bpm(acc);

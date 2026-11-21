@@ -51,6 +51,10 @@ class InternalClock {
     phase_ = static_cast<uint32_t>(p * 4294967296.0f);
   }
 
+  // Make the next call to Process() produce an edge (used to line the beat up
+  // with a tap).
+  void Restart() { phase_ = 0xffffffffu; }
+
   // Advance one sample. Returns true on the sample where an edge occurs.
   bool Process() {
     const uint32_t previous = phase_;

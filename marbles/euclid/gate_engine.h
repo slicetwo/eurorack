@@ -61,6 +61,18 @@ class GateEngine {
     }
   }
 
+  // End every gate right now and start the minimum low gap on every channel,
+  // including gates that were waiting behind a gap. Used when the output
+  // shuffle changes, so no jack ever sees a gate move onto it half way.
+  void CutAll() {
+    for (int i = 0; i < kNumChannels; ++i) {
+      remaining_[i] = 0;
+      delay_[i] = 0;
+      pending_length_[i] = 0;
+      low_run_[i] = 0;
+    }
+  }
+
   // Advance one sample. Returns the gate states, bit i = channel i.
   uint8_t Process() {
     uint8_t out = 0;

@@ -41,6 +41,8 @@
 #include "marbles/euclid/clock_manager.h"
 #include "marbles/euclid/control_surface.h"
 #include "marbles/euclid/rng.h"
+#include "marbles/euclid/shuffle.h"
+#include "marbles/euclid/tap_tempo.h"
 #include "marbles/euclid/stage_config.h"
 #include "marbles/euclid/euclid_channel.h"
 #include "marbles/euclid/gate_engine.h"
@@ -587,11 +589,16 @@ void ProcessStage4(IOBuffer::Block* block, size_t size) {
 //     probability). See marbles/euclid/control_surface.h.
 //   * Every channel starts with 16 steps and no hits.
 //   * The LENGTH knob works as in stage 4 (tempo, or the T clock ratio).
+//   * The DEJA VU knob and its CV shuffle which jack each pattern plays on.
+//   * EXT is tap tempo (while no T clock is patched).
 euclid::ClockManager stage5_clock;
 euclid::EuclidChannel stage5_channels[euclid::kNumChannels];
 euclid::GateEngine stage5_engine;
 euclid::ControlSurface stage5_surface;
 euclid::Rng stage5_rng;
+euclid::ShuffleSelector stage5_selector;
+euclid::TapTempo stage5_tap;
+int stage5_shuffle = 0;  // position in use
 bool stage5_ready = false;
 int stage5_ratio = euclid::kUnityRatio;
 bool stage5_tempo_active = true;
@@ -622,6 +629,9 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
       stage5_channels[c].Init();
     }
     stage5_surface.Init(stage5_channels);
+    stage5_selector.Init();
+    stage5_tap.Init();
+    stage5_shuffle = 0;
     stage5_clock.set_internal_bpm(euclid::kCentreBpm);
     stage5_ready = true;
   }
@@ -643,10 +653,33 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     ui.euclid_set_led(b, stage5_surface.led(b));
   }
 
-  // The LENGTH knob: internal tempo, or the T clock ratio when T is patched.
   const bool t_patched = block->input_patched[0];
   const float length_knob =
       cv_reader.channel(ADC_CHANNEL_DEJA_VU_LENGTH).unscaled_pot();
+
+  // Output shuffle: the DEJA VU knob plus its CV (as the original firmware
+  // adds them) picks one of six positions. It is applied at the next clock
+  // tick, below.
+  const int stage5_shuffle_wanted =
+      stage5_selector.Process(stage5_parameters[ADC_CHANNEL_DEJA_VU_AMOUNT]);
+
+  // Tap tempo on the EXT button, only while no T clock is patched. A tap sets
+  // the internal tempo and lines the beat up with the tap; like an unplugged
+  // clock, the tapped tempo stays until the LENGTH knob is moved.
+  const uint32_t stage5_ms = ui.euclid_milliseconds();
+  stage5_tap.Update(
+      stage5_ms, buttons[euclid::BUTTON_EXT], knobs, !t_patched);
+  if (stage5_tap.tempo_updated()) {
+    stage5_clock.set_internal_bpm(stage5_tap.bpm());
+    stage5_clock.RestartInternal();
+    stage5_tempo_active = false;
+    stage5_anchor = length_knob;
+  }
+  ui.euclid_set_led(
+      euclid::BUTTON_EXT,
+      stage5_tap.led(stage5_ms) ? euclid::kLedGreen : euclid::kLedOff);
+
+  // The LENGTH knob: internal tempo, or the T clock ratio when T is patched.
   if (t_patched) {
     stage5_ratio = euclid::RatioIndex(length_knob, stage5_ratio);
     stage5_clock.set_ratio(euclid::GROUP_T, stage5_ratio);
@@ -682,6 +715,15 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     euclid::ClockOutputs clock;
     stage5_clock.Process(in, &clock);
 
+    // A change of shuffle position happens on a clock tick: every gate ends,
+    // every channel then waits out the minimum low gap, so no jack ever sees
+    // a gate move onto it half way.
+    if ((clock.step[0] || clock.step[1]) &&
+        stage5_shuffle != stage5_shuffle_wanted) {
+      stage5_engine.CutAll();
+      stage5_shuffle = stage5_shuffle_wanted;
+    }
+
     for (int g = 0; g < euclid::kNumGroups; ++g) {
       if (!clock.step[g]) continue;
       for (int c = g * 3; c < g * 3 + 3; ++c) {
@@ -696,7 +738,8 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
         }
       }
     }
-    const uint8_t bits = stage5_engine.Process();
+    const uint8_t bits =
+        euclid::PermuteBits(stage5_engine.Process(), stage5_shuffle);
 
     block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
     block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;

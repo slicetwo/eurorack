@@ -608,8 +608,36 @@ static void TestGlitchEdges() {
   }
 }
 
+static void TestExp2AndTempoAccuracy() {
+  // Exp2 against the standard library over the range that matters.
+  double worst = 0;
+  for (int i = -400; i <= 400; ++i) {
+    const float x = i * 0.01f;
+    const double ref = pow(2.0, x);
+    const double err = fabs(Exp2(x) - ref) / ref;
+    if (err > worst) worst = err;
+  }
+  CHECK(worst < 5e-5, "Exp2 worst relative error %g", worst);
+  CHECK(Exp2(0.0f) == 1.0f, "Exp2(0)");
+  CHECK(fabsf(Exp2(10.0f) - 1024.0f) < 0.05f, "Exp2(10)");
+  CHECK(fabsf(Exp2(-3.0f) - 0.125f) < 1e-5f, "Exp2(-3)");
+  // TempoBpm against the exact formula.
+  double worst_t = 0;
+  for (int i = 0; i <= 1000; ++i) {
+    const double p = i / 1000.0;
+    double ref;
+    if (p > 0.48 && p < 0.52) ref = 135.0;
+    else if (p < 0.5) ref = 30.0 * pow(135.0 / 30.0, p / 0.5);
+    else ref = 135.0 * pow(300.0 / 135.0, (p - 0.5) / 0.5);
+    const double err = fabs(TempoBpm(static_cast<float>(p)) - ref) / ref;
+    if (err > worst_t) worst_t = err;
+  }
+  CHECK(worst_t < 2e-4, "TempoBpm worst relative error %g", worst_t);
+}
+
 int main() {
   TestKnobMaps();
+  TestExp2AndTempoAccuracy();
   TestInternalClock();
   TestUnity();
   TestDivision();

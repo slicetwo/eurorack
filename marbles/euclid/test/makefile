@@ -12,9 +12,17 @@ ENGINE_FLAGS = -fno-exceptions -fno-rtti
 BUILD = build/euclid_test
 HEADERS = $(wildcard marbles/euclid/*.h)
 
-all: $(BUILD)/euclid_test $(BUILD)/clock_test
+all: $(BUILD)/euclid_test $(BUILD)/clock_test check_no_libm
 	./$(BUILD)/euclid_test
 	./$(BUILD)/clock_test
+
+# The module's firmware is linked without the standard math library (its
+# linker script discards it), so engine code must not call powf, floorf and so
+# on. This compiles the engine code and fails if any such call appears.
+check_no_libm: marbles/euclid/test/libm_check.cc $(HEADERS)
+	mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(ENGINE_FLAGS) -c marbles/euclid/test/libm_check.cc -o $(BUILD)/libm_check.o
+	@if nm -u $(BUILD)/libm_check.o | grep -E 'powf|expf|logf|log2f|sqrtf|floorf|ceilf|roundf|fmodf|sinf|cosf|tanf|exp2f|pow$$|floor$$|ceil$$|exp$$|log$$|sqrt$$'; then echo "FAIL: engine code calls the math library"; exit 1; else echo "no math library calls in engine code: OK"; fi
 
 $(BUILD)/euclid_pattern.o: marbles/euclid/euclid_pattern.cc $(HEADERS)
 	mkdir -p $(BUILD)
@@ -37,4 +45,4 @@ $(BUILD)/clock_test: $(BUILD)/clock_test.o
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean
+.PHONY: all clean check_no_libm

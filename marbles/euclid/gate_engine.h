@@ -7,7 +7,7 @@
 // Rules the engine enforces:
 //   * A gate lasts exactly the number of samples it was given.
 //   * There is always a real low gap before a new gate: at least
-//     kMinGapSamples (1 ms). If a clock tick arrives while a gate is still
+//     kMinGapSamples (2 ms). If a clock tick arrives while a gate is still
 //     high (the clock sped up), the old gate is cut at once. If it arrives
 //     just after a gate ended, the new gate waits for the remainder of the
 //     gap. So there is never an accidental retrigger or a runt gap.

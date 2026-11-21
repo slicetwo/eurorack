@@ -39,6 +39,9 @@
 #include "marbles/random/x_y_generator.h"
 
 #include "marbles/euclid/clock_manager.h"
+#include "marbles/euclid/control_surface.h"
+#include "marbles/euclid/rng.h"
+#include "marbles/euclid/stage_config.h"
 #include "marbles/euclid/euclid_channel.h"
 #include "marbles/euclid/gate_engine.h"
 #include "marbles/euclid/knob_maps.h"
@@ -62,8 +65,9 @@
 //   EUCLID_STAGE3: fixed test pattern on all seven outputs, internal clock.
 //   EUCLID_STAGE4: the same patterns, driven by the real clock system
 //                  (T and X clock inputs, internal clock, ratios).
+//   EUCLID_STAGE5: the stage 4 clock system plus the control surface.
 // #define EUCLID_STAGE3 1
-#define EUCLID_STAGE4 1
+// (The stage is chosen in marbles/euclid/stage_config.h.)
 
 #define PROFILE_INTERRUPT 0
 #define PROFILE_RENDER 0
@@ -576,6 +580,142 @@ void ProcessStage4(IOBuffer::Block* block, size_t size) {
 }
 #endif  // EUCLID_STAGE4
 
+#ifdef EUCLID_STAGE5
+// Stage 5: the clock system of stage 4, with the control surface on top.
+//   * Channel knobs set hits; hold a modifier button to set another setting of
+//     that channel (steps, rotation, gate length, random gate length,
+//     probability). See marbles/euclid/control_surface.h.
+//   * Every channel starts with 16 steps and no hits.
+//   * The LENGTH knob works as in stage 4 (tempo, or the T clock ratio).
+euclid::ClockManager stage5_clock;
+euclid::EuclidChannel stage5_channels[euclid::kNumChannels];
+euclid::GateEngine stage5_engine;
+euclid::ControlSurface stage5_surface;
+euclid::Rng stage5_rng;
+bool stage5_ready = false;
+int stage5_ratio = euclid::kUnityRatio;
+bool stage5_tempo_active = true;
+bool stage5_previous_t_patched = false;
+float stage5_anchor = 0.0f;
+float stage5_applied_knob = -1.0f;
+
+// The six channel knobs, in channel order: T1, T2, T3, X1, X2, X3.
+const int stage5_knob_channel[euclid::kNumChannels] = {
+  ADC_CHANNEL_T_RATE,
+  ADC_CHANNEL_T_BIAS,
+  ADC_CHANNEL_T_JITTER,
+  ADC_CHANNEL_X_SPREAD,
+  ADC_CHANNEL_X_BIAS,
+  ADC_CHANNEL_X_STEPS,
+};
+
+void ProcessStage5(IOBuffer::Block* block, size_t size) {
+  float stage5_parameters[kNumParameters];
+  GateFlags stage5_hidden_gates[kNumParameters];
+  cv_reader.Process(
+      false, &block->adc_value[0], stage5_parameters, stage5_hidden_gates);
+
+  if (!stage5_ready) {
+    stage5_clock.Init();
+    stage5_engine.Init();
+    for (int c = 0; c < euclid::kNumChannels; ++c) {
+      stage5_channels[c].Init();
+    }
+    stage5_surface.Init(stage5_channels);
+    stage5_clock.set_internal_bpm(euclid::kCentreBpm);
+    stage5_ready = true;
+  }
+
+  // Knobs and buttons, once per block.
+  float knobs[euclid::kNumChannels];
+  uint32_t noise = 0;
+  for (int c = 0; c < euclid::kNumChannels; ++c) {
+    knobs[c] = cv_reader.channel(stage5_knob_channel[c]).unscaled_pot();
+    noise += static_cast<uint32_t>(knobs[c] * 65535.0f);
+  }
+  stage5_rng.Stir(noise);
+  bool buttons[euclid::kNumButtons];
+  for (int b = 0; b < euclid::kNumButtons; ++b) {
+    buttons[b] = ui.euclid_pressed(b);
+  }
+  stage5_surface.Update(knobs, buttons, ui.euclid_milliseconds());
+  for (int b = 0; b < euclid::kNumButtons; ++b) {
+    ui.euclid_set_led(b, stage5_surface.led(b));
+  }
+
+  // The LENGTH knob: internal tempo, or the T clock ratio when T is patched.
+  const bool t_patched = block->input_patched[0];
+  const float length_knob =
+      cv_reader.channel(ADC_CHANNEL_DEJA_VU_LENGTH).unscaled_pot();
+  if (t_patched) {
+    stage5_ratio = euclid::RatioIndex(length_knob, stage5_ratio);
+    stage5_clock.set_ratio(euclid::GROUP_T, stage5_ratio);
+  } else {
+    if (stage5_previous_t_patched) {
+      // A clock was just unplugged: keep its tempo until the knob is moved.
+      stage5_tempo_active = false;
+      stage5_anchor = length_knob;
+    }
+    if (!stage5_tempo_active && fabsf(length_knob - stage5_anchor) > 0.03f) {
+      stage5_tempo_active = true;
+      stage5_ratio = euclid::kUnityRatio;
+      stage5_clock.set_ratio(euclid::GROUP_T, stage5_ratio);
+      stage5_applied_knob = -1.0f;
+    }
+    if (stage5_tempo_active &&
+        fabsf(length_knob - stage5_applied_knob) > 0.002f) {
+      stage5_applied_knob = length_knob;
+      stage5_clock.set_internal_bpm(euclid::TempoBpm(length_knob));
+    }
+  }
+  stage5_previous_t_patched = t_patched;
+
+  for (size_t i = 0; i < size; ++i) {
+    euclid::ClockInputs in;
+    in.t_edge = (block->input[0][i] & GATE_FLAG_RISING) != 0;
+    in.t_high = (block->input[0][i] & GATE_FLAG_HIGH) != 0;
+    in.x_edge = (block->input[1][i] & GATE_FLAG_RISING) != 0;
+    in.x_high = (block->input[1][i] & GATE_FLAG_HIGH) != 0;
+    in.t_patched = block->input_patched[0];
+    in.x_patched = block->input_patched[1];
+
+    euclid::ClockOutputs clock;
+    stage5_clock.Process(in, &clock);
+
+    for (int g = 0; g < euclid::kNumGroups; ++g) {
+      if (!clock.step[g]) continue;
+      for (int c = g * 3; c < g * 3 + 3; ++c) {
+        euclid::EuclidChannel& channel = stage5_channels[c];
+        if (channel.Tick(clock.step_index[g], stage5_rng.Next())) {
+          const uint32_t length = euclid::ComputeGateLength(
+              static_cast<uint32_t>(clock.interval[g]),
+              channel.gate_pct(),
+              channel.random_pct(),
+              stage5_rng.Float01());
+          stage5_engine.Fire(c, length);
+        }
+      }
+    }
+    const uint8_t bits = stage5_engine.Process();
+
+    block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
+    block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;
+    block->gate_output[2][i + kGateDelay] = (bits & 0x04) != 0;
+    block->cv_output[1][i] = DacCode(1, (bits & 0x08) ? 5.0f : 0.0f);
+    block->cv_output[2][i] = DacCode(2, (bits & 0x10) ? 5.0f : 0.0f);
+    block->cv_output[3][i] = DacCode(3, (bits & 0x20) ? 5.0f : 0.0f);
+    block->cv_output[0][i] = DacCode(0, clock.master_high ? 5.0f : 0.0f);
+  }
+
+  for (size_t i = 0; i < kNumGateOutputs; ++i) {
+    for (size_t j = 0; j < kGateDelay; ++j) {
+      block->gate_output[i][j] = gate_delay_tail[i][j];
+      gate_delay_tail[i][j] = block->gate_output[i][size + j];
+    }
+  }
+}
+#endif  // EUCLID_STAGE5
+
 void Init() {
   System sys;
   sys.Init(true);
@@ -624,7 +764,9 @@ int main(void) {
   Init();
   while (1) {
     ui.DoEvents();
-#if defined(EUCLID_STAGE4)
+#if defined(EUCLID_STAGE5)
+    io_buffer.Process(&ProcessStage5);
+#elif defined(EUCLID_STAGE4)
     io_buffer.Process(&ProcessStage4);
 #elif defined(EUCLID_STAGE3)
     io_buffer.Process(&ProcessStage3);

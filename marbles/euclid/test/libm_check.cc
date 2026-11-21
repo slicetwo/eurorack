@@ -4,6 +4,8 @@
 // without that library.
 
 #include "marbles/euclid/clock_manager.h"
+#include "marbles/euclid/control_surface.h"
+#include "marbles/euclid/rng.h"
 #include "marbles/euclid/euclid_channel.h"
 #include "marbles/euclid/gate_engine.h"
 #include "marbles/euclid/gate_length.h"
@@ -13,10 +15,20 @@
 using namespace marbles::euclid;
 
 float libm_check_entry(float knob, uint32_t n) {
+  float acc_extra = 0.0f;
   static ClockManager clock;
   static Stage3Signals signals;
   static EuclidChannel channel;
   static GateEngine engine;
+  static ControlSurface surface;
+  static Rng rng;
+  static EuclidChannel channels[kNumChannels];
+  surface.Init(channels);
+  float knobs[kNumChannels] = {knob, knob, knob, knob, knob, knob};
+  bool buttons[kNumButtons] = {false, false, false, false, false, false, false};
+  surface.Update(knobs, buttons, n);
+  rng.Stir(n);
+  acc_extra = rng.Float01() + static_cast<float>(surface.page());
   float acc = TempoBpm(knob) + static_cast<float>(RatioIndex(knob, 3));
   clock.set_internal_bpm(acc);
   ClockInputs in = ClockInputs();
@@ -29,5 +41,5 @@ float libm_check_entry(float knob, uint32_t n) {
     }
     acc += static_cast<float>(engine.Process());
   }
-  return acc;
+  return acc + acc_extra;
 }

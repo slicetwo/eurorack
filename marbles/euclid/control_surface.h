@@ -1,0 +1,292 @@
+// The control surface: six channel knobs, the modifier buttons, and the button
+// LEDs. Pure logic with no hardware access, so it is tested on a PC.
+//
+// Pages. With no modifier held, a channel's knob sets its number of hits.
+// Holding a modifier button turns the same knob into another setting of that
+// channel:
+//
+//   (nothing)            hits, 0 up to the channel's step count
+//   t DEJA VU button     steps, 1 to 32
+//   X DEJA VU button     rotation, 0 to steps - 1
+//   E (upper left)       gate length, 1 to 99 percent
+//   B (lower left)       random gate length amount, 0 to 100 percent
+//   M (upper right)      gate probability, 0 to 100 percent
+//
+// The I button and EXT are not used in this stage.
+//
+// Pickup. Each channel keeps one stored value per page. Whenever the page
+// changes (a modifier is pressed or released), every knob is locked. A locked
+// knob changes nothing until it reaches, or passes through, the stored value of
+// the current page. So nothing ever jumps.
+//
+// LED feedback (the modifier button's own LED, only while it is held):
+//   steady on     the page is active
+//   fast blink    a knob has been turned but is still waiting to catch its value
+//   brief off     a knob just caught its value
+// LEDs of buttons that are not held stay off.
+//
+// Power-up values: 16 steps and no hits on every channel, rotation 0, gate
+// length 50 percent, random length 0, probability 100 percent.
+
+#ifndef MARBLES_EUCLID_CONTROL_SURFACE_H_
+#define MARBLES_EUCLID_CONTROL_SURFACE_H_
+
+#include <stdint.h>
+
+#include "marbles/euclid/euclid_channel.h"
+#include "marbles/euclid/gate_engine.h"
+
+namespace marbles {
+namespace euclid {
+
+enum Page {
+  PAGE_HITS,
+  PAGE_STEPS,
+  PAGE_ROTATION,
+  PAGE_GATE,
+  PAGE_RANDOM,
+  PAGE_PROBABILITY,
+  kNumPages
+};
+
+// Same order as the firmware's Switch and Led enums.
+enum Button {
+  BUTTON_STEPS,     // t DEJA VU
+  BUTTON_GATE,      // E
+  BUTTON_RANDOM,    // B
+  BUTTON_ROTATION,  // X DEJA VU
+  BUTTON_PROBABILITY,  // M
+  BUTTON_I,
+  BUTTON_EXT,
+  kNumButtons
+};
+
+// Tuning constants.
+static const float kKnobMargin = 0.02f;          // dead zone at each end of a knob
+static const float kMovedThreshold = 0.03f;      // knob travel that counts as "turned"
+static const float kQuantizeHysteresis = 0.6f;   // in whole values
+static const uint32_t kCatchFlashMs = 120;
+static const uint32_t kBlinkHalfPeriodMs = 60;
+
+const uint32_t kLedOff = 0;
+const uint32_t kLedGreen = 0x00ff00;
+
+class ControlSurface {
+ public:
+  ControlSurface() : channels_(0) {}
+
+  // `channels` points to kNumChannels channels, which the surface drives.
+  void Init(EuclidChannel* channels) {
+    channels_ = channels;
+    for (int c = 0; c < kNumChannels; ++c) {
+      value_[c][PAGE_HITS] = 0;
+      value_[c][PAGE_STEPS] = 16;
+      value_[c][PAGE_ROTATION] = 0;
+      value_[c][PAGE_GATE] = 50;
+      value_[c][PAGE_RANDOM] = 0;
+      value_[c][PAGE_PROBABILITY] = 100;
+      locked_[c] = true;
+      moved_[c] = false;
+      prev_pos_[c] = 0.0f;
+      entry_pos_[c] = 0.0f;
+      for (int p = 0; p < kNumPages; ++p) Apply(c, p);
+    }
+    for (int b = 0; b < kNumButtons; ++b) {
+      was_pressed_[b] = false;
+      press_order_[b] = 0;
+      led_[b] = kLedOff;
+    }
+    order_counter_ = 0;
+    page_ = PAGE_HITS;
+    first_update_ = true;
+    flash_until_ms_ = 0;
+  }
+
+  // Call regularly (once per audio block is fine). `knobs` are the six raw
+  // knob positions, 0 to 1, in channel order. `buttons` are the debounced
+  // button states, true while pressed. `now_ms` is a millisecond clock.
+  void Update(const float* knobs, const bool* buttons, uint32_t now_ms) {
+    // Which modifier is held? If several are, the most recently pressed one.
+    int page = PAGE_HITS;
+    uint32_t newest = 0;
+    for (int b = 0; b < kNumButtons; ++b) {
+      if (buttons[b] && !was_pressed_[b]) press_order_[b] = ++order_counter_;
+      was_pressed_[b] = buttons[b];
+      const int p = PageOfButton(b);
+      if (p != PAGE_HITS && buttons[b] && press_order_[b] > newest) {
+        newest = press_order_[b];
+        page = p;
+      }
+    }
+    const bool page_changed = first_update_ || page != page_;
+    page_ = page;
+    first_update_ = false;
+
+    bool waiting = false;
+    for (int c = 0; c < kNumChannels; ++c) {
+      const float pos = KnobPosition(knobs[c]);
+      int lo, hi;
+      Range(c, page_, &lo, &hi);
+      const int stored = Effective(c, page_);
+
+      if (page_changed) {
+        locked_[c] = true;
+        moved_[c] = false;
+        entry_pos_[c] = pos;
+        prev_pos_[c] = pos;
+      }
+
+      bool caught_now = false;
+      if (locked_[c]) {
+        float target = 0.0f;
+        float tolerance = 1.0f;  // a page with a single value is always caught
+        if (hi > lo) {
+          target = static_cast<float>(stored - lo) / static_cast<float>(hi - lo);
+          // Half a value either side: close enough that following the knob
+          // from here cannot change the value.
+          tolerance = 0.5f / static_cast<float>(hi - lo);
+        }
+        const float before = prev_pos_[c] - target;
+        const float after = pos - target;
+        if (Abs(after) <= tolerance || before * after < 0.0f) {
+          locked_[c] = false;
+          caught_now = true;
+        } else if (Abs(pos - entry_pos_[c]) > kMovedThreshold) {
+          moved_[c] = true;
+        }
+      }
+
+      if (!locked_[c]) {
+        const int v = Quantize(pos, lo, hi, stored);
+        if (v != stored) {
+          value_[c][page_] = v;
+          Apply(c, page_);
+        }
+      }
+      if (caught_now && moved_[c]) {
+        flash_until_ms_ = now_ms + kCatchFlashMs;
+        moved_[c] = false;
+      }
+      if (locked_[c] && moved_[c]) waiting = true;
+      prev_pos_[c] = pos;
+    }
+
+    for (int b = 0; b < kNumButtons; ++b) led_[b] = kLedOff;
+    if (page_ != PAGE_HITS) {
+      uint32_t color = kLedGreen;
+      if (waiting) {
+        color = ((now_ms / kBlinkHalfPeriodMs) & 1) ? kLedGreen : kLedOff;
+      } else if (static_cast<int32_t>(flash_until_ms_ - now_ms) > 0) {
+        color = kLedOff;
+      }
+      led_[ButtonOfPage(page_)] = color;
+    }
+  }
+
+  uint32_t led(int button) const { return led_[button]; }
+  int page() const { return page_; }
+  bool locked(int channel) const { return locked_[channel]; }
+
+  // The stored value of a page for a channel (hits and rotation are shown
+  // clamped to what the current step count allows).
+  int value(int channel, int page) const { return Effective(channel, page); }
+
+  // Knob position after trimming a small dead zone at each end, so that the
+  // extremes of a real pot (which may not read exactly 0 or 1) are reachable.
+  static float KnobPosition(float raw) {
+    float p = (raw - kKnobMargin) / (1.0f - 2.0f * kKnobMargin);
+    return p < 0.0f ? 0.0f : (p > 1.0f ? 1.0f : p);
+  }
+
+  // The value a knob position stands for, with hysteresis around the current
+  // value so a noisy pot does not flicker between neighbours.
+  static int Quantize(float pos, int lo, int hi, int current) {
+    if (hi <= lo) return lo;
+    const float raw = static_cast<float>(lo) + pos * static_cast<float>(hi - lo);
+    const float d = raw - static_cast<float>(current);
+    if (d > kQuantizeHysteresis || d < -kQuantizeHysteresis) {
+      int v = static_cast<int>(raw + 0.5f);
+      if (v < lo) v = lo;
+      if (v > hi) v = hi;
+      return v;
+    }
+    return current;
+  }
+
+  static int PageOfButton(int button) {
+    switch (button) {
+      case BUTTON_STEPS: return PAGE_STEPS;
+      case BUTTON_ROTATION: return PAGE_ROTATION;
+      case BUTTON_GATE: return PAGE_GATE;
+      case BUTTON_RANDOM: return PAGE_RANDOM;
+      case BUTTON_PROBABILITY: return PAGE_PROBABILITY;
+      default: return PAGE_HITS;
+    }
+  }
+
+  static int ButtonOfPage(int page) {
+    switch (page) {
+      case PAGE_STEPS: return BUTTON_STEPS;
+      case PAGE_ROTATION: return BUTTON_ROTATION;
+      case PAGE_GATE: return BUTTON_GATE;
+      case PAGE_RANDOM: return BUTTON_RANDOM;
+      case PAGE_PROBABILITY: return BUTTON_PROBABILITY;
+      default: return BUTTON_I;
+    }
+  }
+
+ private:
+  static float Abs(float x) { return x < 0.0f ? -x : x; }
+
+  int Steps(int channel) const { return value_[channel][PAGE_STEPS]; }
+
+  void Range(int channel, int page, int* lo, int* hi) const {
+    switch (page) {
+      case PAGE_HITS: *lo = 0; *hi = Steps(channel); break;
+      case PAGE_STEPS: *lo = kMinSteps; *hi = kMaxSteps; break;
+      case PAGE_ROTATION: *lo = 0; *hi = Steps(channel) - 1; break;
+      case PAGE_GATE: *lo = 1; *hi = 99; break;
+      case PAGE_RANDOM: *lo = 0; *hi = 100; break;
+      default: *lo = 0; *hi = 100; break;
+    }
+  }
+
+  int Effective(int channel, int page) const {
+    int lo, hi;
+    Range(channel, page, &lo, &hi);
+    const int v = value_[channel][page];
+    return v > hi ? hi : (v < lo ? lo : v);
+  }
+
+  void Apply(int channel, int page) {
+    EuclidChannel& ch = channels_[channel];
+    const int v = value_[channel][page];
+    switch (page) {
+      case PAGE_HITS: ch.SetHits(v); break;
+      case PAGE_STEPS: ch.SetSteps(v); break;
+      case PAGE_ROTATION: ch.SetRotation(v); break;
+      case PAGE_GATE: ch.set_gate_pct(v); break;
+      case PAGE_RANDOM: ch.set_random_pct(v); break;
+      default: ch.set_probability_pct(v); break;
+    }
+  }
+
+  EuclidChannel* channels_;
+  int value_[kNumChannels][kNumPages];
+  bool locked_[kNumChannels];
+  bool moved_[kNumChannels];
+  float prev_pos_[kNumChannels];
+  float entry_pos_[kNumChannels];
+  bool was_pressed_[kNumButtons];
+  uint32_t press_order_[kNumButtons];
+  uint32_t order_counter_;
+  uint32_t led_[kNumButtons];
+  uint32_t flash_until_ms_;
+  int page_;
+  bool first_update_;
+};
+
+}  // namespace euclid
+}  // namespace marbles
+
+#endif  // MARBLES_EUCLID_CONTROL_SURFACE_H_

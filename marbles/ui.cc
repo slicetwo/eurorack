@@ -35,6 +35,7 @@
 #include "marbles/drivers/clock_inputs.h"
 #include "marbles/cv_reader.h"
 #include "marbles/scale_recorder.h"
+#include "marbles/euclid/stage_config.h"
 
 namespace marbles {
 
@@ -87,7 +88,14 @@ void Ui::Init(
   
   setting_modification_flag_ = false;
   output_test_mode_ = false;
+  for (int i = 0; i < LED_LAST; ++i) {
+    euclid_led_[i] = 0;
+  }
   
+#ifndef EUCLID_STAGE5
+  // The original power-up combinations. They write to the settings flash
+  // (or reprogram the option bytes), so the Euclidean firmware does not use
+  // them.
   if (switches_.pressed_immediate(SWITCH_X_MODE)) {
     if (state->color_blind == 1) {
       state->color_blind = 0;
@@ -100,6 +108,7 @@ void Ui::Init(
   if (switches_.pressed_immediate(SWITCH_X_DEJA_VU)) {
     settings_->ProgramOptionBytes();
   }
+#endif  // EUCLID_STAGE5
   
   deja_vu_lock_ = false;
 }
@@ -108,10 +117,25 @@ void Ui::SaveState() {
   settings_->SaveState();
 }
 
+uint32_t Ui::euclid_milliseconds() const {
+  return system_clock.milliseconds();
+}
+
 void Ui::Poll() {
   // 1kHz.
   system_clock.Tick();
   switches_.Debounce();
+  
+#ifdef EUCLID_STAGE5
+  // The Euclidean firmware reads the buttons itself (euclid_pressed) and sets
+  // the LEDs itself (euclid_set_led). No events, no original UI.
+  leds_.Clear();
+  for (int i = 0; i < LED_LAST; ++i) {
+    leds_.set(static_cast<Led>(i), euclid_led_[i]);
+  }
+  leds_.Write();
+  return;
+#endif
   
   for (int i = 0; i < SWITCH_LAST; ++i) {
     if (switches_.just_pressed(Switch(i))) {
@@ -478,6 +502,9 @@ void Ui::UpdateHiddenParameters() {
 }
 
 void Ui::DoEvents() {
+#ifdef EUCLID_STAGE5
+  return;
+#endif
   while (queue_.available()) {
     Event e = queue_.PullEvent();
     if (e.control_type == CONTROL_SWITCH) {

@@ -12,8 +12,8 @@
 //   E = 25, B = 50  -> between 25 and about 62 percent.
 //   E = 25, B = 100 -> between 25 and 99 percent.
 //
-// The result is clamped so a gate is never shorter than kMinGateSamples (1 ms)
-// and always ends at least kMinGapSamples (1 ms) before the next clock
+// The result is clamped so a gate is never shorter than kMinGateSamples (2 ms)
+// and always ends at least kMinGapSamples (2 ms) before the next clock
 // interval would begin.
 
 #ifndef MARBLES_EUCLID_GATE_LENGTH_H_
@@ -25,8 +25,8 @@ namespace marbles {
 namespace euclid {
 
 const uint32_t kSampleRate = 32000;
-const uint32_t kMinGateSamples = 32;  // 1 ms
-const uint32_t kMinGapSamples = 32;   // 1 ms
+const uint32_t kMinGateSamples = 64;  // 2 ms
+const uint32_t kMinGapSamples = 64;   // 2 ms
 
 // `interval` is the clock interval in samples. `random01` is a uniform random
 // number in [0, 1).
@@ -46,7 +46,7 @@ inline uint32_t ComputeGateLength(
       random01 * (static_cast<float>(random_pct) * 0.01f) * room;
   float length = pct * 0.01f * static_cast<float>(interval);
 
-  // Very fast clocks: not enough room for a 1 ms gate and a 1 ms gap. Use
+  // Very fast clocks: not enough room for a 2 ms gate and a 2 ms gap. Use
   // half the interval so the gate still has a gap after it.
   if (interval < kMinGateSamples + kMinGapSamples) {
     uint32_t half = interval / 2;

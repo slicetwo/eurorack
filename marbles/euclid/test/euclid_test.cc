@@ -176,7 +176,9 @@ static void TestGateLength() {
   for (int e = 1; e <= 99; ++e) {
     for (int i = 0; i < 20; ++i) {
       const uint32_t len = ComputeGateLength(interval, e, 0, rng.Float01());
-      const uint32_t expect = static_cast<uint32_t>(interval * e / 100.0 + 0.5);
+      uint32_t expect = static_cast<uint32_t>(interval * e / 100.0 + 0.5);
+      if (expect < kMinGateSamples) expect = kMinGateSamples;  // 2 ms floor
+      if (expect > interval - kMinGapSamples) expect = interval - kMinGapSamples;  // 2 ms gap
       CHECK(len == expect || len + 1 == expect || len == expect + 1,
             "E=%d B=0 gave %u expected about %u", e, len, expect);
     }
@@ -202,7 +204,7 @@ static void TestGateLength() {
     if (len > hi100) hi100 = len;
   }
   CHECK(hi100 <= interval - kMinGapSamples, "length %u leaves no gap before the next interval", hi100);
-  // Fast clocks: never shorter than 1 ms when there is room, never longer
+  // Fast clocks: never shorter than 2 ms when there is room, never longer
   // than interval minus 1 ms.
   for (uint32_t iv = 1; iv < 400; ++iv) {
     for (int i = 0; i < 20; ++i) {
@@ -269,7 +271,7 @@ static void TestGateEngineBasic() {
     w.Step((h.Process() >> 2) & 1);
   }
   CHECK(w.high_count == 2, "expected 2 gates, saw %u", w.high_count);
-  CHECK(w.min_low_gap >= kMinGapSamples, "gap %u shorter than 1 ms", w.min_low_gap);
+  CHECK(w.min_low_gap >= kMinGapSamples, "gap %u shorter than 2 ms", w.min_low_gap);
 }
 
 // Full simulation: two clock groups at different rates, six channels with

@@ -102,6 +102,15 @@ class Ui {
   void set_deja_vu_lock(bool deja_vu_lock) {
     deja_vu_lock_ = deja_vu_lock;
   }
+
+  // Hooks for the Euclidean firmware (see marbles/euclid/). The Euclidean
+  // control surface reads the debounced buttons and writes the button LEDs
+  // through these, instead of the original user interface.
+  bool euclid_pressed(int s) const {
+    return switches_.pressed(static_cast<Switch>(s));
+  }
+  void euclid_set_led(int i, uint32_t color) { euclid_led_[i] = color; }
+  uint32_t euclid_milliseconds() const;
   
  private:
   void UpdateLEDs();
@@ -136,6 +145,8 @@ class Ui {
   bool setting_modification_flag_;
   bool deja_vu_lock_;
   
+  uint32_t euclid_led_[LED_LAST];
+
   bool output_test_mode_;
   uint16_t output_test_forced_dac_code_[4];
   uint32_t calibration_data_;

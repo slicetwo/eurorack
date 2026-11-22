@@ -1,0 +1,181 @@
+--- a/marbles/marbles.cc
++++ b/marbles/marbles.cc
+@@ -47,6 +47,10 @@
+ #include "marbles/euclid/length_control.h"
+ #include "marbles/euclid/mode_button.h"
+ #include "marbles/euclid/pass_through.h"
++#include "marbles/euclid/settings_record.h"
++#include "marbles/euclid/settings_saver.h"
++#include "marbles/euclid/settings_store.h"
++#include "marbles/euclid/storage_led.h"
+ #include "marbles/euclid/tap_tempo.h"
+ #include "marbles/euclid/stage_config.h"
+ #include "marbles/euclid/euclid_channel.h"
+@@ -615,12 +619,80 @@
+ euclid::ModeButton stage5_mode;
+ euclid::PassThrough stage5_pass;
+ euclid::FillCv stage5_fill[euclid::kNumChannels];
+-// Stage 9a: a read-only look at the sector set aside for saved settings. Its
+-// result is shown on the EXT LED for the first seconds after power-up.
+-euclid::ProbeResult stage5_probe;
+-uint32_t stage5_probe_start_ms = 0;
+ bool stage5_pass_was_on = false;
+ 
++// Stage 9b: settings storage (marbles/euclid/settings_store.h). The settings
++// live in flash sector 11, the last 128 KB sector of the 1 MB chip. Nothing
++// else is ever written, and the calibration sector is never touched.
++extern "C" char _etext, _sdata, _edata;
++
++struct Stage5Flash {
++  static uint32_t Address(uint32_t word) {
++    return euclid::kStorageSectorStart + 4 * word;
++  }
++  uint32_t Read(uint32_t word) const {
++    return *reinterpret_cast<const volatile uint32_t*>(Address(word));
++  }
++  static void ClearFlags() {
++    FLASH_ClearFlag(
++        FLASH_FLAG_EOP | FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR |
++        FLASH_FLAG_PGAERR | FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
++  }
++  // Reads must see what was just written or erased, not an old cached copy.
++  static void ResetDataCache() {
++    FLASH_DataCacheCmd(DISABLE);
++    FLASH_DataCacheReset();
++    FLASH_DataCacheCmd(ENABLE);
++  }
++  bool Program(uint32_t word, uint32_t value) {
++    FLASH_Unlock();
++    ClearFlags();
++    const FLASH_Status status = FLASH_ProgramWord(Address(word), value);
++    FLASH_Lock();
++    ResetDataCache();
++    return status == FLASH_COMPLETE;
++  }
++  // Slow (a second or two). Only called at power-up, from Init().
++  bool EraseAll() {
++    IWDG_ReloadCounter();
++    FLASH_Unlock();
++    ClearFlags();
++    const FLASH_Status status = FLASH_EraseSector(11 * 8, VoltageRange_3);
++    FLASH_Lock();
++    ResetDataCache();
++    IWDG_ReloadCounter();
++    return status == FLASH_COMPLETE;
++  }
++};
++
++typedef euclid::SettingsStore<Stage5Flash> Stage5Store;
++Stage5Flash stage5_flash;
++Stage5Store stage5_store;
++euclid::SettingsSaver<Stage5Store> stage5_saver;
++euclid::BootStorage stage5_boot = euclid::BOOT_NO_ROOM;
++uint32_t stage5_boot_ms = 0;
++uint32_t stage5_last_save_ms = 0;
++bool stage5_saved_once = false;
++
++// Runs once at power-up from Init(), before the audio starts.
++void Stage5StorageInit() {
++  IWDG_ReloadCounter();
++  const uint32_t flash_kb =
++      *reinterpret_cast<const volatile uint16_t*>(euclid::kFlashSizeRegister);
++  const uint32_t image_end = static_cast<uint32_t>(
++      reinterpret_cast<uintptr_t>(&_etext) +
++      (reinterpret_cast<uintptr_t>(&_edata) - reinterpret_cast<uintptr_t>(&_sdata)));
++  const bool has_room =
++      flash_kb >= euclid::kStorageNeededFlashKb &&
++      image_end <= euclid::kStorageSectorStart;
++  if (has_room) {
++    stage5_store.Init(&stage5_flash);
++  } else {
++    stage5_store.InitDisabled();
++  }
++  stage5_boot = euclid::BootStorageOf(stage5_store.status(), has_room);
++}
++
+ // The six channel knobs, in channel order: T1, T2, T3, X1, X2, X3.
+ const int stage5_knob_channel[euclid::kNumChannels] = {
+   ADC_CHANNEL_T_RATE,
+@@ -652,13 +724,18 @@
+     for (int c = 0; c < euclid::kNumChannels; ++c) stage5_fill[c].Init();
+     stage5_shuffle = 0;
+     stage5_clock.set_internal_bpm(euclid::kCentreBpm);
+-    // Read-only: is the settings sector empty? (Nothing is written or erased.)
+-    stage5_probe_start_ms = ui.euclid_milliseconds();
+-    stage5_probe = euclid::ProbeSector(
+-        reinterpret_cast<const volatile uint32_t*>(euclid::kStorageSectorStart),
+-        euclid::kStorageSectorWords,
+-        *reinterpret_cast<const volatile uint16_t*>(euclid::kFlashSizeRegister),
+-        euclid::kStorageNeededFlashKb);
++    // Saved settings (loaded in Init): the knobs stay locked until they reach
++    // the saved values.
++    stage5_boot_ms = ui.euclid_milliseconds();
++    if (stage5_store.have_saved()) {
++      const euclid::SavedSettings& saved = stage5_store.settings();
++      stage5_surface.Import(saved);
++      stage5_mode.set_mode(saved.x_mode);
++      stage5_clock.set_x_mode(stage5_mode.mode());
++      stage5_length.SetXRatio(saved.x_ratio);
++      stage5_clock.set_ratio(euclid::GROUP_X, stage5_length.x_ratio());
++    }
++    stage5_saver.Init(&stage5_store, stage5_store.settings());
+     stage5_ready = true;
+   }
+ 
+@@ -716,12 +793,10 @@
+   ui.euclid_set_led(
+       euclid::BUTTON_EXT,
+       stage5_tap.led(stage5_ms) ? euclid::kLedGreen : euclid::kLedOff);
+-  // For the first seconds after power-up the EXT LED shows the sector probe.
+-  const uint32_t stage5_probe_elapsed = stage5_ms - stage5_probe_start_ms;
+-  if (euclid::ProbeShowing(stage5_probe_elapsed)) {
+-    ui.euclid_set_led(
+-        euclid::BUTTON_EXT,
+-        euclid::ProbeLed(stage5_probe.state, stage5_probe_elapsed));
++  // A completed save flashes the EXT LED once.
++  if (stage5_saved_once &&
++      euclid::SaveBlipShowing(stage5_ms - stage5_last_save_ms)) {
++    ui.euclid_set_led(euclid::BUTTON_EXT, euclid::kLedGreen);
+   }
+ 
+   // The I button: a tap cycles the X clock mode. While it is held, the
+@@ -748,6 +823,11 @@
+       stage5_i_pickup != euclid::kLedGreen) {
+     stage5_i_led = stage5_i_pickup;
+   }
++  // For the first seconds after power-up the I LED says how storage came up.
++  const uint32_t stage5_boot_elapsed = stage5_ms - stage5_boot_ms;
++  if (euclid::BootShowing(stage5_boot_elapsed)) {
++    stage5_i_led = euclid::BootLed(stage5_boot, stage5_boot_elapsed);
++  }
+   ui.euclid_set_led(euclid::BUTTON_I, stage5_i_led);
+ 
+   // The LENGTH knob: internal tempo, the T clock ratio when T is patched, or
+@@ -764,6 +844,17 @@
+     stage5_clock.set_ratio(euclid::GROUP_X, stage5_len.x_ratio);
+   }
+ 
++  // Save the settings a few seconds after the last change, one flash word per
++  // block. Nothing is written while nothing changes.
++  euclid::SavedSettings stage5_now;
++  stage5_surface.Export(&stage5_now);
++  stage5_now.x_mode = static_cast<uint8_t>(stage5_mode.mode());
++  stage5_now.x_ratio = static_cast<uint8_t>(stage5_length.x_ratio());
++  if (stage5_saver.Update(stage5_ms, stage5_now)) {
++    stage5_saved_once = true;
++    stage5_last_save_ms = stage5_ms;
++  }
++
+   // X pass-through mode: the X clock jack is passed to the X channels, each
+   // with a chance of hits / steps.
+   const bool stage5_pass_on =
+@@ -886,6 +977,9 @@
+     self_patching_detector[i].Init(i);
+   }
+   
++#if defined(EUCLID_STAGE5)
++  Stage5StorageInit();  // may take a second or two if the sector is full
++#endif
+   sys.StartTimers();
+   dac.Start(&FillBuffer);
+ }

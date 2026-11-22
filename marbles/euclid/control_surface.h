@@ -48,6 +48,7 @@
 #include "marbles/euclid/euclid_channel.h"
 #include "marbles/euclid/gate_engine.h"
 #include "marbles/euclid/led_pwm.h"
+#include "marbles/euclid/settings_record.h"
 
 namespace marbles {
 namespace euclid {
@@ -62,6 +63,16 @@ enum Page {
   PAGE_FILL,
   kNumPages
 };
+
+// The saved-settings record stores pages in this same order.
+static_assert(kNumPages == kSavedPages, "saved pages match the control surface pages");
+static_assert(static_cast<int>(PAGE_HITS) == static_cast<int>(SAVED_HITS) &&
+              static_cast<int>(PAGE_STEPS) == static_cast<int>(SAVED_STEPS) &&
+              static_cast<int>(PAGE_ROTATION) == static_cast<int>(SAVED_ROTATION) &&
+              static_cast<int>(PAGE_GATE) == static_cast<int>(SAVED_GATE) &&
+              static_cast<int>(PAGE_RANDOM) == static_cast<int>(SAVED_RANDOM) &&
+              static_cast<int>(PAGE_PROBABILITY) == static_cast<int>(SAVED_PROBABILITY) &&
+              static_cast<int>(PAGE_FILL) == static_cast<int>(SAVED_FILL), "page order");
 
 // Same order as the firmware's Switch and Led enums.
 enum Button {
@@ -208,6 +219,29 @@ class ControlSurface {
       }
       led_[ButtonOfPage(page_)] = color;
     }
+  }
+
+  // The stored value of every page for every channel, as saved to flash (the
+  // raw values: hits and rotation are not clamped to the step count). The X
+  // clock mode and ratio are not part of this class; the caller fills them in.
+  void Export(SavedSettings* out) const {
+    for (int c = 0; c < kNumChannels; ++c) {
+      for (int p = 0; p < kSavedPages; ++p) {
+        out->value[c][p] = static_cast<uint8_t>(value_[c][p]);
+      }
+    }
+  }
+
+  // Load stored values (from flash) and apply them. Call before the first
+  // Update(); the knobs then stay locked until they reach these values.
+  void Import(const SavedSettings& in) {
+    for (int c = 0; c < kNumChannels; ++c) {
+      for (int p = 0; p < kSavedPages; ++p) value_[c][p] = in.value[c][p];
+      for (int p = 0; p < kNumPages; ++p) Apply(c, p);
+      locked_[c] = true;
+      moved_[c] = false;
+    }
+    first_update_ = true;
   }
 
   // Hits added to a channel by its fill CV (can be negative). The channel's

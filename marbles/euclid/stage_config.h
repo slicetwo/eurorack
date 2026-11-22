@@ -10,4 +10,9 @@
 
 #define EUCLID_STAGE5 1
 
+// Sector clean-up test build only: make the settings sector count as full after
+// this many saves, so the erase can be watched. Leave this line commented out
+// for normal use.
+// #define EUCLID_STORE_TEST_SLOTS 8
+
 #endif  // MARBLES_EUCLID_STAGE_CONFIG_H_

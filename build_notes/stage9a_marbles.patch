@@ -1,0 +1,49 @@
+--- a/marbles/marbles.cc
++++ b/marbles/marbles.cc
+@@ -43,6 +43,7 @@
+ #include "marbles/euclid/rng.h"
+ #include "marbles/euclid/shuffle.h"
+ #include "marbles/euclid/fill_cv.h"
++#include "marbles/euclid/flash_probe.h"
+ #include "marbles/euclid/length_control.h"
+ #include "marbles/euclid/mode_button.h"
+ #include "marbles/euclid/pass_through.h"
+@@ -614,6 +615,10 @@
+ euclid::ModeButton stage5_mode;
+ euclid::PassThrough stage5_pass;
+ euclid::FillCv stage5_fill[euclid::kNumChannels];
++// Stage 9a: a read-only look at the sector set aside for saved settings. Its
++// result is shown on the EXT LED for the first seconds after power-up.
++euclid::ProbeResult stage5_probe;
++uint32_t stage5_probe_start_ms = 0;
+ bool stage5_pass_was_on = false;
+ 
+ // The six channel knobs, in channel order: T1, T2, T3, X1, X2, X3.
+@@ -647,6 +652,13 @@
+     for (int c = 0; c < euclid::kNumChannels; ++c) stage5_fill[c].Init();
+     stage5_shuffle = 0;
+     stage5_clock.set_internal_bpm(euclid::kCentreBpm);
++    // Read-only: is the settings sector empty? (Nothing is written or erased.)
++    stage5_probe_start_ms = ui.euclid_milliseconds();
++    stage5_probe = euclid::ProbeSector(
++        reinterpret_cast<const volatile uint32_t*>(euclid::kStorageSectorStart),
++        euclid::kStorageSectorWords,
++        *reinterpret_cast<const volatile uint16_t*>(euclid::kFlashSizeRegister),
++        euclid::kStorageNeededFlashKb);
+     stage5_ready = true;
+   }
+ 
+@@ -704,6 +716,13 @@
+   ui.euclid_set_led(
+       euclid::BUTTON_EXT,
+       stage5_tap.led(stage5_ms) ? euclid::kLedGreen : euclid::kLedOff);
++  // For the first seconds after power-up the EXT LED shows the sector probe.
++  const uint32_t stage5_probe_elapsed = stage5_ms - stage5_probe_start_ms;
++  if (euclid::ProbeShowing(stage5_probe_elapsed)) {
++    ui.euclid_set_led(
++        euclid::BUTTON_EXT,
++        euclid::ProbeLed(stage5_probe.state, stage5_probe_elapsed));
++  }
+ 
+   // The I button: a tap cycles the X clock mode. While it is held, the
+   // LENGTH knob sets the X group ratio instead of the tempo / T ratio.

@@ -53,6 +53,11 @@ class LengthControl {
     prev_pos_ = 0.0f;
   }
 
+  // Start with a saved X ratio (before the first Update).
+  void SetXRatio(int ratio) {
+    x_ratio_ = (ratio < 0 || ratio >= kNumRatios) ? kUnityRatio : ratio;
+  }
+
   int t_ratio() const { return t_ratio_; }
   int x_ratio() const { return x_ratio_; }
 

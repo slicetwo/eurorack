@@ -132,6 +132,26 @@ static void TestKnobMaps() {
   }
 }
 
+// Tempo is in beats; each beat is kStepsPerBeat steps (16th notes).
+static void TestStepsPerBeat() {
+  CHECK(kStepsPerBeat == 4, "16th-note steps");
+  const float bpms[] = {30.0f, 120.0f, 135.0f, 300.0f};
+  for (size_t b = 0; b < sizeof(bpms) / sizeof(bpms[0]); ++b) {
+    InternalClock c;
+    c.set_bpm(StepsPerMinute(bpms[b]));
+    uint32_t edges = 0;
+    for (uint32_t s = 0; s < 60 * 32000; ++s) if (c.Process()) ++edges;   // one minute
+    const double expect = bpms[b] * kStepsPerBeat;
+    CHECK(fabs(edges - expect) <= 1.0, "%.0f BPM: %u steps in a minute, expected %.0f", bpms[b], edges, expect);
+  }
+  InternalClock top; top.set_bpm(StepsPerMinute(kMaxBpm));
+  CHECK(fabsf(top.period() - 1600.0f) < 0.5f, "300 BPM: 20 steps a second, period %.1f", top.period());
+  InternalClock slow; slow.set_bpm(StepsPerMinute(kMinBpm));
+  CHECK(fabsf(slow.period() - 16000.0f) < 0.5f, "30 BPM: 2 steps a second, period %.1f", slow.period());
+  // The fastest step still leaves room for the 2 ms minimum gate (64 samples).
+  CHECK(top.period() > 2.0f * 64.0f * 4.0f, "step long enough at the top");
+}
+
 static void TestInternalClock() {
   const float bpms[] = {30.0f, 60.0f, 120.0f, 135.0f, 200.0f, 300.0f};
   for (size_t b = 0; b < sizeof(bpms) / sizeof(bpms[0]); ++b) {
@@ -703,6 +723,7 @@ int main() {
   TestKnobMaps();
   TestExp2AndTempoAccuracy();
   TestInternalClock();
+  TestStepsPerBeat();
   TestUnity();
   TestDivision();
   TestMultiplication();

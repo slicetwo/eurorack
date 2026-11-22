@@ -728,7 +728,7 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     stage5_reset.Init();
     for (int c = 0; c < euclid::kNumChannels; ++c) stage5_fill[c].Init();
     stage5_shuffle = 0;
-    stage5_clock.set_internal_bpm(euclid::kCentreBpm);
+    stage5_clock.set_internal_bpm(euclid::StepsPerMinute(euclid::kCentreBpm));
     // Saved settings (loaded in Init): the knobs stay locked until they reach
     // the saved values.
     stage5_boot_ms = ui.euclid_milliseconds();
@@ -810,7 +810,7 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
   stage5_tap.Update(
       stage5_ms, buttons[euclid::BUTTON_EXT], knobs, !t_patched);
   if (stage5_tap.tempo_updated()) {
-    stage5_clock.set_internal_bpm(stage5_tap.bpm());
+    stage5_clock.set_internal_bpm(euclid::StepsPerMinute(stage5_tap.bpm()));
     stage5_clock.RestartInternal();
     stage5_length.HoldTempo(length_knob);
   }
@@ -872,7 +872,7 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
   const euclid::LengthOutput stage5_len = stage5_length.Update(
       length_knob, t_patched, stage5_mode.held());
   if (stage5_len.tempo_changed) {
-    stage5_clock.set_internal_bpm(stage5_len.bpm);
+    stage5_clock.set_internal_bpm(euclid::StepsPerMinute(stage5_len.bpm));
   }
   if (stage5_len.t_ratio_changed) {
     stage5_clock.set_ratio(euclid::GROUP_T, stage5_len.t_ratio);

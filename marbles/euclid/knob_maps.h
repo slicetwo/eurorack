@@ -14,6 +14,16 @@ const float kMinBpm = 30.0f;
 const float kCentreBpm = 135.0f;
 const float kMaxBpm = 300.0f;
 
+// The tempo knob and tap tempo are in beats per minute (quarter notes); every
+// beat is this many steps, so a step is a 16th note like on most sequencers.
+// Change this one number to change the step rate (1 = a step per beat).
+const int kStepsPerBeat = 4;
+
+// Internal clock rate, in steps per minute, for a tempo in beats per minute.
+inline float StepsPerMinute(float bpm) {
+  return bpm * static_cast<float>(kStepsPerBeat);
+}
+
 // 2 to the power x, for x between -100 and 100. Self-contained on purpose: the
 // module's firmware is linked without the standard math library, so powf() and
 // friends are not available. Accurate to about 2 parts in 100000.

@@ -47,6 +47,7 @@
 #include "marbles/euclid/length_control.h"
 #include "marbles/euclid/mode_button.h"
 #include "marbles/euclid/pass_through.h"
+#include "marbles/euclid/reset_gesture.h"
 #include "marbles/euclid/settings_record.h"
 #include "marbles/euclid/settings_saver.h"
 #include "marbles/euclid/settings_store.h"
@@ -620,6 +621,9 @@ euclid::ModeButton stage5_mode;
 euclid::PassThrough stage5_pass;
 euclid::FillCv stage5_fill[euclid::kNumChannels];
 bool stage5_pass_was_on = false;
+// Stage 11: hold the t DEJA VU and X DEJA VU buttons together for 5 seconds
+// to put every saved setting back to stock.
+euclid::ResetGesture stage5_reset;
 
 // Stage 9b: settings storage (marbles/euclid/settings_store.h). The settings
 // live in flash sector 11, the last 128 KB sector of the 1 MB chip. Nothing
@@ -721,6 +725,7 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     stage5_length.Init();
     stage5_mode.Init();
     stage5_pass.Init();
+    stage5_reset.Init();
     for (int c = 0; c < euclid::kNumChannels; ++c) stage5_fill[c].Init();
     stage5_shuffle = 0;
     stage5_clock.set_internal_bpm(euclid::kCentreBpm);
@@ -752,6 +757,25 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     buttons[b] = ui.euclid_pressed(b);
   }
   stage5_surface.Update(knobs, buttons, ui.euclid_milliseconds());
+
+  // The reset gesture (the surface has frozen the knobs while both buttons are
+  // held). At 5 seconds: every setting goes back to stock, the X clock to the
+  // independent mode and the X ratio to x1. The saver stores the result a few
+  // seconds later like any other change.
+  stage5_reset.Update(
+      ui.euclid_milliseconds(),
+      buttons[euclid::BUTTON_STEPS], buttons[euclid::BUTTON_ROTATION]);
+  if (stage5_reset.fired()) {
+    stage5_surface.ResetToStock(knobs);
+    if (stage5_mode.mode() != euclid::X_MODE_INDEPENDENT) {
+      stage5_mode.set_mode(euclid::X_MODE_INDEPENDENT);
+      stage5_clock.set_x_mode(euclid::X_MODE_INDEPENDENT);
+      stage5_engine.CutAll();
+      stage5_pass.CutAll();
+    }
+    stage5_length.SetXRatio(euclid::kUnityRatio);
+    stage5_clock.set_ratio(euclid::GROUP_X, euclid::kUnityRatio);
+  }
 
   // Fill CV: the calibrated CV of each channel's jack, with +-5 V as +-1. (The
   // T RATE jack is scaled by the reader to 12 per volt, so +-60.)
@@ -829,6 +853,19 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     stage5_i_led = euclid::BootLed(stage5_boot, stage5_boot_elapsed);
   }
   ui.euclid_set_led(euclid::BUTTON_I, stage5_i_led);
+
+  // The reset gesture's own LEDs: the two DEJA VU buttons blink while the
+  // 5 seconds run (steady in the last second); every LED lights when it fires.
+  if (stage5_reset.confirming()) {
+    for (int b = 0; b < euclid::kNumButtons; ++b) {
+      ui.euclid_set_led(b, euclid::kLedGreen);
+    }
+  } else if (stage5_reset.counting()) {
+    const uint32_t stage5_reset_led =
+        stage5_reset.CountdownLedOn(stage5_ms) ? euclid::kLedGreen : euclid::kLedOff;
+    ui.euclid_set_led(euclid::BUTTON_STEPS, stage5_reset_led);
+    ui.euclid_set_led(euclid::BUTTON_ROTATION, stage5_reset_led);
+  }
 
   // The LENGTH knob: internal tempo, the T clock ratio when T is patched, or
   // (with I held) the X group ratio.

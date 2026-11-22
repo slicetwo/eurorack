@@ -37,8 +37,13 @@
 //   brief off     a knob just caught its value
 // LEDs of buttons that are not held stay off.
 //
-// Power-up values: 16 steps and no hits on every channel, rotation 0, gate
-// length 50 percent, random length 0, probability 100 percent.
+// Power-up values (the "stock" settings): 16 steps and no hits on every
+// channel, rotation 0, gate length 1 percent (the shortest, so triggers),
+// random length 0, probability 100 percent, fill CV depth 100 percent.
+//
+// Holding the t DEJA VU and X DEJA VU buttons together freezes every knob (see
+// reset_gesture.h); ResetToStock() then puts everything back to the stock
+// values, with the hits following the knobs.
 
 #ifndef MARBLES_EUCLID_CONTROL_SURFACE_H_
 #define MARBLES_EUCLID_CONTROL_SURFACE_H_
@@ -110,7 +115,7 @@ class ControlSurface {
       value_[c][PAGE_HITS] = 0;
       value_[c][PAGE_STEPS] = 16;
       value_[c][PAGE_ROTATION] = 0;
-      value_[c][PAGE_GATE] = 50;
+      value_[c][PAGE_GATE] = kStockGate;
       value_[c][PAGE_RANDOM] = 0;
       value_[c][PAGE_PROBABILITY] = 100;
       value_[c][PAGE_FILL] = 100;
@@ -148,6 +153,22 @@ class ControlSurface {
         page = p;
       }
     }
+    // Both DEJA VU buttons together are the reset gesture: every knob is
+    // frozen (and locked, so nothing jumps afterwards), whatever it is doing.
+    if (buttons[BUTTON_STEPS] && buttons[BUTTON_ROTATION]) {
+      page_ = PAGE_HITS;
+      first_update_ = false;
+      for (int c = 0; c < kNumChannels; ++c) {
+        const float pos = KnobPosition(knobs[c]);
+        locked_[c] = true;
+        moved_[c] = false;
+        entry_pos_[c] = pos;
+        prev_pos_[c] = pos;
+      }
+      for (int b = 0; b < kNumButtons; ++b) led_[b] = kLedOff;
+      return;
+    }
+
     const bool page_changed = first_update_ || page != page_;
     page_ = page;
     first_update_ = false;
@@ -242,6 +263,29 @@ class ControlSurface {
       moved_[c] = false;
     }
     first_update_ = true;
+  }
+
+  // Back to the stock settings (see the header comment). The hits follow the
+  // knobs as they are now (`knobs` are the raw positions, as for Update()). The
+  // fill CV offset is a live signal and is left alone.
+  void ResetToStock(const float* knobs) {
+    for (int c = 0; c < kNumChannels; ++c) {
+      value_[c][PAGE_STEPS] = kStockSteps;
+      value_[c][PAGE_ROTATION] = 0;
+      value_[c][PAGE_GATE] = kStockGate;
+      value_[c][PAGE_RANDOM] = 0;
+      value_[c][PAGE_PROBABILITY] = 100;
+      value_[c][PAGE_FILL] = 100;
+      // The nearest hit count to where the knob is (plain rounding, no
+      // hysteresis: the knob must count as caught on the hits page afterwards).
+      value_[c][PAGE_HITS] = static_cast<int>(
+          KnobPosition(knobs[c]) * static_cast<float>(kStockSteps) + 0.5f);
+      for (int p = 0; p < kNumPages; ++p) Apply(c, p);
+      locked_[c] = true;
+      moved_[c] = false;
+      prev_pos_[c] = KnobPosition(knobs[c]);
+      entry_pos_[c] = prev_pos_[c];
+    }
   }
 
   // Hits added to a channel by its fill CV (can be negative). The channel's

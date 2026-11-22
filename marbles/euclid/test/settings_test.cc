@@ -221,7 +221,7 @@ static void TestRecord() {
     const SavedSettings d = DefaultSettings();
     for (int c = 0; c < kNumChannels; ++c) {
       CHECK(d.value[c][SAVED_HITS] == 0 && d.value[c][SAVED_STEPS] == 16 &&
-            d.value[c][SAVED_ROTATION] == 0 && d.value[c][SAVED_GATE] == 50 &&
+            d.value[c][SAVED_ROTATION] == 0 && d.value[c][SAVED_GATE] == 1 &&
             d.value[c][SAVED_RANDOM] == 0 && d.value[c][SAVED_PROBABILITY] == 100 &&
             d.value[c][SAVED_FILL] == 100, "default values per channel");
     }

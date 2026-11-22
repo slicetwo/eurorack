@@ -152,7 +152,7 @@ static void TestPowerUp() {
     CHECK(ch.steps() == 16, "channel %d steps %d", c, ch.steps());
     CHECK(ch.hits() == 0, "channel %d hits %d", c, ch.hits());
     CHECK(ch.rotation() == 0, "rotation");
-    CHECK(ch.gate_pct() == 50, "gate");
+    CHECK(ch.gate_pct() == kStockGate, "gate");
     CHECK(ch.random_pct() == 0, "random");
     CHECK(ch.probability_pct() == 100, "probability");
     CHECK(rig.cs.locked(c), "knobs start locked");
@@ -195,15 +195,25 @@ static void TestPickupFromBelowAndJump() {
   rig.Turn(0, 0.0f);   // catch at 0
   rig.Turn(0, 0.8f);   // 13 hits
   CHECK(rig.V(0, PAGE_HITS) == 13, "13 hits, got %d", rig.V(0, PAGE_HITS));
-  // Page change: gate length is stored as 50 percent; the knob is at 0.8, far
-  // from it, so it is locked and turning it toward the value changes nothing
-  // until it gets there.
+  // Give the gate length a middle value (it starts at the stock 1 percent),
+  // then bring the knob back to the 13 hits at 0.8.
+  rig.Press(BUTTON_GATE);
+  CHECK(rig.V(0, PAGE_GATE) == kStockGate, "gate starts at the stock value");
+  rig.Turn(0, 0.0f);
+  rig.Turn(0, 0.495f);
+  const int gate_mid = rig.V(0, PAGE_GATE);
+  CHECK(gate_mid >= 49 && gate_mid <= 51, "gate set to the middle, got %d", gate_mid);
+  rig.Release(BUTTON_GATE);
+  rig.Turn(0, 0.8f);
+  CHECK(rig.V(0, PAGE_HITS) == 13, "hits still 13, got %d", rig.V(0, PAGE_HITS));
+  // Page change: the gate length is stored in the middle; the knob is at 0.8,
+  // far from it, so it is locked and turning it toward the value changes
+  // nothing until it gets there.
   rig.Press(BUTTON_GATE);
   CHECK(rig.cs.locked(0), "locked on page change");
-  CHECK(rig.V(0, PAGE_GATE) == 50, "gate default");
   for (int i = 0; i < 100; ++i) rig.Set(0, 0.8f - 0.001f * i);
   CHECK(rig.cs.locked(0), "still locked at 0.7");
-  CHECK(rig.V(0, PAGE_GATE) == 50, "gate did not move while locked");
+  CHECK(rig.V(0, PAGE_GATE) == gate_mid, "gate did not move while locked");
   rig.Turn(0, 0.2f);   // passes through 0.495
   CHECK(!rig.cs.locked(0), "caught after passing the stored value");
   CHECK(rig.V(0, PAGE_GATE) < 25, "then follows: %d", rig.V(0, PAGE_GATE));

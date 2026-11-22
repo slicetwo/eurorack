@@ -12,7 +12,7 @@ ENGINE_FLAGS = -fno-exceptions -fno-rtti
 BUILD = build/euclid_test
 HEADERS = $(wildcard marbles/euclid/*.h)
 
-all: $(BUILD)/euclid_test $(BUILD)/clock_test $(BUILD)/control_test $(BUILD)/shuffle_tap_test $(BUILD)/x_modes_test $(BUILD)/led_test $(BUILD)/fill_test $(BUILD)/probe_test $(BUILD)/settings_test check_no_libm
+all: $(BUILD)/euclid_test $(BUILD)/clock_test $(BUILD)/control_test $(BUILD)/shuffle_tap_test $(BUILD)/x_modes_test $(BUILD)/led_test $(BUILD)/fill_test $(BUILD)/probe_test $(BUILD)/settings_test $(BUILD)/reset_test check_no_libm
 	./$(BUILD)/euclid_test
 	./$(BUILD)/clock_test
 	./$(BUILD)/control_test
@@ -22,6 +22,7 @@ all: $(BUILD)/euclid_test $(BUILD)/clock_test $(BUILD)/control_test $(BUILD)/shu
 	./$(BUILD)/fill_test
 	./$(BUILD)/probe_test
 	./$(BUILD)/settings_test
+	./$(BUILD)/reset_test
 
 # The module's firmware is linked without the standard math library (its
 # linker script discards it), so engine code must not call powf, floorf and so
@@ -96,6 +97,13 @@ $(BUILD)/settings_test.o: marbles/euclid/test/settings_test.cc $(HEADERS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/settings_test: $(BUILD)/euclid_pattern.o $(BUILD)/settings_test.o
+	$(CXX) $^ -o $@
+
+$(BUILD)/reset_test.o: marbles/euclid/test/reset_test.cc $(HEADERS)
+	mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/reset_test: $(BUILD)/euclid_pattern.o $(BUILD)/reset_test.o
 	$(CXX) $^ -o $@
 
 clean:

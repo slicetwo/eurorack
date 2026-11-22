@@ -15,6 +15,7 @@
 #include "marbles/euclid/settings_record.h"
 #include "marbles/euclid/settings_saver.h"
 #include "marbles/euclid/storage_led.h"
+#include "marbles/euclid/reset_gesture.h"
 #include "marbles/euclid/settings_store.h"
 #include "marbles/euclid/shuffle.h"
 #include "marbles/euclid/tap_tempo.h"

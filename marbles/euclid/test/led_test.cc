@@ -123,7 +123,12 @@ static float Raw(float pos) {
 
 static void TestFadeOnGatePage() {
   Rig rig;
-  // Gate length starts at 50 percent: the value sits in the middle of the knob.
+  // Start from a gate length of 50 percent (as if saved): the value sits in the
+  // middle of the knob. (The stock value is 1 percent, at the bottom.)
+  SavedSettings start = DefaultSettings();
+  for (int c = 0; c < kNumChannels; ++c) start.value[c][SAVED_GATE] = 50;
+  rig.cs.Import(start);
+  rig.Step();
   rig.buttons[BUTTON_GATE] = true;
   rig.Step();
   CHECK(rig.cs.led(BUTTON_GATE) == kLedGreen, "green when nothing is waiting");

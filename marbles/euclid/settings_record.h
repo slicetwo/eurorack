@@ -59,13 +59,17 @@ enum SavedPage {
   SAVED_FILL
 };
 
+// The stock values every channel starts with and returns to on a reset.
+const int kStockSteps = 16;
+const int kStockGate = 1;  // percent: the shortest gate, so a trigger
+
 inline SavedSettings DefaultSettings() {
   SavedSettings s;
   for (int c = 0; c < kNumChannels; ++c) {
     s.value[c][SAVED_HITS] = 0;
-    s.value[c][SAVED_STEPS] = 16;
+    s.value[c][SAVED_STEPS] = kStockSteps;
     s.value[c][SAVED_ROTATION] = 0;
-    s.value[c][SAVED_GATE] = 50;
+    s.value[c][SAVED_GATE] = kStockGate;
     s.value[c][SAVED_RANDOM] = 0;
     s.value[c][SAVED_PROBABILITY] = 100;
     s.value[c][SAVED_FILL] = 100;

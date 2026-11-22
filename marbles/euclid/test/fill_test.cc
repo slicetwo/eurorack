@@ -215,7 +215,7 @@ static void TestDepthPage() {
   FillCv f;
   CHECK(f.Process(1.0f, rig.cs.fill_depth(0), 16) == 8, "half depth halves the fill");
   // The depth page never touches a channel's gate or probability settings.
-  CHECK(rig.ch[0].probability_pct() == 100 && rig.ch[0].gate_pct() == 50 &&
+  CHECK(rig.ch[0].probability_pct() == 100 && rig.ch[0].gate_pct() == kStockGate &&
         rig.ch[0].random_pct() == 0, "no side effects on other settings");
 }
 

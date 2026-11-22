@@ -1,0 +1,86 @@
+--- a/marbles/marbles.cc
++++ b/marbles/marbles.cc
+@@ -42,6 +42,7 @@
+ #include "marbles/euclid/control_surface.h"
+ #include "marbles/euclid/rng.h"
+ #include "marbles/euclid/shuffle.h"
++#include "marbles/euclid/fill_cv.h"
+ #include "marbles/euclid/length_control.h"
+ #include "marbles/euclid/mode_button.h"
+ #include "marbles/euclid/pass_through.h"
+@@ -595,6 +596,9 @@
+ //   * Tap I: cycles the X clock mode (green: X clocks the X channels,
+ //     yellow: X passes through with probability, red: X resets both groups).
+ //     Hold I and turn LENGTH: the X group clock ratio.
++//   * Fill CV: each channel's CV jack adds to that channel's hits (+5 V adds up
++//     to the step count). Hold I and turn a channel knob: that channel's CV
++//     depth (0 to 100 percent).
+ //   * The DEJA VU knob and its CV shuffle which jack each pattern plays on.
+ //   * EXT is tap tempo (while no T clock is patched).
+ euclid::ClockManager stage5_clock;
+@@ -609,6 +613,7 @@
+ euclid::LengthControl stage5_length;
+ euclid::ModeButton stage5_mode;
+ euclid::PassThrough stage5_pass;
++euclid::FillCv stage5_fill[euclid::kNumChannels];
+ bool stage5_pass_was_on = false;
+ 
+ // The six channel knobs, in channel order: T1, T2, T3, X1, X2, X3.
+@@ -639,6 +644,7 @@
+     stage5_length.Init();
+     stage5_mode.Init();
+     stage5_pass.Init();
++    for (int c = 0; c < euclid::kNumChannels; ++c) stage5_fill[c].Init();
+     stage5_shuffle = 0;
+     stage5_clock.set_internal_bpm(euclid::kCentreBpm);
+     stage5_ready = true;
+@@ -657,6 +663,19 @@
+     buttons[b] = ui.euclid_pressed(b);
+   }
+   stage5_surface.Update(knobs, buttons, ui.euclid_milliseconds());
++
++  // Fill CV: the calibrated CV of each channel's jack, with +-5 V as +-1. (The
++  // T RATE jack is scaled by the reader to 12 per volt, so +-60.)
++  for (int c = 0; c < euclid::kNumChannels; ++c) {
++    float cv = cv_reader.channel(stage5_knob_channel[c]).cv();
++    if (stage5_knob_channel[c] == ADC_CHANNEL_T_RATE) cv *= (1.0f / 60.0f);
++    stage5_surface.SetFillOffset(
++        c,
++        stage5_fill[c].Process(
++            cv,
++            stage5_surface.fill_depth(c),
++            stage5_surface.value(c, euclid::PAGE_STEPS)));
++  }
+   for (int b = 0; b < euclid::kNumButtons; ++b) {
+     ui.euclid_set_led(b, stage5_surface.led(b));
+   }
+@@ -697,17 +716,20 @@
+     stage5_engine.CutAll();
+     stage5_pass.CutAll();
+   }
++  // The I LED shows the X clock mode. While I is held and a depth knob is
++  // still waiting to catch its value, it shows the pickup colour instead.
++  uint32_t stage5_i_led = euclid::kLedGreen;
+   switch (stage5_mode.mode()) {
+-    case euclid::X_MODE_PASS:
+-      ui.euclid_set_led(euclid::BUTTON_I, 0xffff00);
+-      break;
+-    case euclid::X_MODE_RESET:
+-      ui.euclid_set_led(euclid::BUTTON_I, 0xff0000);
+-      break;
+-    default:
+-      ui.euclid_set_led(euclid::BUTTON_I, euclid::kLedGreen);
+-      break;
++    case euclid::X_MODE_PASS: stage5_i_led = 0xffff00; break;
++    case euclid::X_MODE_RESET: stage5_i_led = 0xff0000; break;
++    default: break;
++  }
++  const uint32_t stage5_i_pickup = stage5_surface.led(euclid::BUTTON_I);
++  if (stage5_i_pickup != euclid::kLedOff &&
++      stage5_i_pickup != euclid::kLedGreen) {
++    stage5_i_led = stage5_i_pickup;
+   }
++  ui.euclid_set_led(euclid::BUTTON_I, stage5_i_led);
+ 
+   // The LENGTH knob: internal tempo, the T clock ratio when T is patched, or
+   // (with I held) the X group ratio.

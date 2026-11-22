@@ -12,7 +12,14 @@
 //   B (lower left)       random gate length amount, 0 to 100 percent
 //   M (upper right)      gate probability, 0 to 100 percent
 //
-// The I button and EXT are not used in this stage.
+//   I                    fill CV depth, 0 to 100 percent (default 100)
+//
+// EXT is not a page (it is tap tempo). Tapping I changes the X clock mode; that
+// and the LENGTH knob's job while I is held are handled outside this class.
+//
+// Fill CV: each channel can have an offset (set with SetFillOffset) that is
+// added to the hits its knob sets. The knob's own value is kept separately, so
+// the pickup behaviour is not affected.
 //
 // Pickup. Each channel keeps one stored value per page. Whenever the page
 // changes (a modifier is pressed or released), every knob is locked. A locked
@@ -52,6 +59,7 @@ enum Page {
   PAGE_GATE,
   PAGE_RANDOM,
   PAGE_PROBABILITY,
+  PAGE_FILL,
   kNumPages
 };
 
@@ -94,6 +102,8 @@ class ControlSurface {
       value_[c][PAGE_GATE] = 50;
       value_[c][PAGE_RANDOM] = 0;
       value_[c][PAGE_PROBABILITY] = 100;
+      value_[c][PAGE_FILL] = 100;
+      fill_offset_[c] = 0;
       locked_[c] = true;
       moved_[c] = false;
       prev_pos_[c] = 0.0f;
@@ -200,6 +210,17 @@ class ControlSurface {
     }
   }
 
+  // Hits added to a channel by its fill CV (can be negative). The channel's
+  // hits become the knob's hits plus this, kept between 0 and its steps.
+  void SetFillOffset(int channel, int offset) {
+    if (offset != fill_offset_[channel]) {
+      fill_offset_[channel] = offset;
+      Apply(channel, PAGE_HITS);
+    }
+  }
+  int fill_offset(int channel) const { return fill_offset_[channel]; }
+  int fill_depth(int channel) const { return Effective(channel, PAGE_FILL); }
+
   uint32_t led(int button) const { return led_[button]; }
   int page() const { return page_; }
   bool locked(int channel) const { return locked_[channel]; }
@@ -237,6 +258,7 @@ class ControlSurface {
       case BUTTON_GATE: return PAGE_GATE;
       case BUTTON_RANDOM: return PAGE_RANDOM;
       case BUTTON_PROBABILITY: return PAGE_PROBABILITY;
+      case BUTTON_I: return PAGE_FILL;
       default: return PAGE_HITS;
     }
   }
@@ -254,7 +276,7 @@ class ControlSurface {
       case PAGE_GATE: return BUTTON_GATE;
       case PAGE_RANDOM: return BUTTON_RANDOM;
       case PAGE_PROBABILITY: return BUTTON_PROBABILITY;
-      default: return BUTTON_I;
+      default: return BUTTON_I;  // PAGE_FILL
     }
   }
 
@@ -285,8 +307,17 @@ class ControlSurface {
     EuclidChannel& ch = channels_[channel];
     const int v = value_[channel][page];
     switch (page) {
-      case PAGE_HITS: ch.SetHits(v); break;
-      case PAGE_STEPS: ch.SetSteps(v); break;
+      case PAGE_HITS: {
+        // The knob's hits as the step count allows them, plus the fill.
+        // (The channel keeps the result between 0 and its step count.)
+        ch.SetHits(Effective(channel, PAGE_HITS) + fill_offset_[channel]);
+        break;
+      }
+      case PAGE_FILL: break;  // read by the fill CV code, no channel setting
+      case PAGE_STEPS:
+        ch.SetSteps(v);
+        Apply(channel, PAGE_HITS);  // hits are limited by the step count
+        break;
       case PAGE_ROTATION: ch.SetRotation(v); break;
       case PAGE_GATE: ch.set_gate_pct(v); break;
       case PAGE_RANDOM: ch.set_random_pct(v); break;
@@ -296,6 +327,7 @@ class ControlSurface {
 
   EuclidChannel* channels_;
   int value_[kNumChannels][kNumPages];
+  int fill_offset_[kNumChannels];
   bool locked_[kNumChannels];
   bool moved_[kNumChannels];
   float prev_pos_[kNumChannels];

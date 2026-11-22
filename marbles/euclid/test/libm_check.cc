@@ -5,6 +5,7 @@
 
 #include "marbles/euclid/clock_manager.h"
 #include "marbles/euclid/control_surface.h"
+#include "marbles/euclid/fill_cv.h"
 #include "marbles/euclid/led_pwm.h"
 #include "marbles/euclid/length_control.h"
 #include "marbles/euclid/mode_button.h"

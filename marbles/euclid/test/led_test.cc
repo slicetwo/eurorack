@@ -160,6 +160,32 @@ static void TestFadeOnGatePage() {
     if (b != BUTTON_GATE) CHECK(rig.cs.led(b) == kLedOff, "other LED %d off", b);
 }
 
+// The I button (fill CV depth page) has a red LED and fades like E, B and M.
+static void TestFadeOnFillPage() {
+  Rig rig;
+  rig.buttons[BUTTON_I] = true;  // depth starts at 100: the value is at the top
+  rig.Step();
+  CHECK(rig.cs.page() == PAGE_FILL, "I is the fill page");
+  CHECK(rig.cs.led(BUTTON_I) == kLedGreen, "green when nothing waits");
+  rig.knobs[0] = Raw(0.06f);   // far below the value
+  rig.Step();
+  uint32_t led = rig.cs.led(BUTTON_I);
+  CHECK(rig.cs.locked(0) && RedOf(led) == 255 && GreenOf(led) < 40,
+        "far knob is red, got %06x", led);
+  uint32_t prev_green = 0;
+  for (int i = 6; i <= 100; ++i) {
+    rig.knobs[0] = Raw(i / 100.0f);
+    rig.Step();
+    led = rig.cs.led(BUTTON_I);
+    if (rig.cs.locked(0)) {
+      CHECK(GreenOf(led) >= prev_green, "greener while approaching");
+      prev_green = GreenOf(led);
+    }
+  }
+  CHECK(!rig.cs.locked(0), "caught");
+  CHECK(rig.cs.led(BUTTON_I) == kLedGreen, "green after the catch");
+}
+
 static void TestNearestWins() {
   Rig rig;
   rig.buttons[BUTTON_PROBABILITY] = true;  // value 100: knob target is 1.0
@@ -237,7 +263,7 @@ static void TestFuzz() {
       if (b == BUTTON_STEPS || b == BUTTON_ROTATION || b == BUTTON_EXT) {
         CHECK(c == kLedGreen || c == kLedOff, "green-only LED %d shows %06x", b, c);
       }
-      if (b == BUTTON_I || b == BUTTON_EXT) CHECK(c == kLedOff, "unused LED %d on", b);
+      if (b == BUTTON_EXT) CHECK(c == kLedOff, "unused LED %d on", b);
     }
     int lit = 0;
     for (int b = 0; b < kNumButtons; ++b) if (rig.cs.led(b) != kLedOff) ++lit;
@@ -257,6 +283,7 @@ int main() {
   TestPwm();
   TestFadeColor();
   TestFadeOnGatePage();
+  TestFadeOnFillPage();
   TestNearestWins();
   TestGreenOnlyButtonsKeepBlinking();
   TestFuzz();

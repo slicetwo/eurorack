@@ -42,6 +42,9 @@
 #include "marbles/euclid/control_surface.h"
 #include "marbles/euclid/rng.h"
 #include "marbles/euclid/shuffle.h"
+#include "marbles/euclid/length_control.h"
+#include "marbles/euclid/mode_button.h"
+#include "marbles/euclid/pass_through.h"
 #include "marbles/euclid/tap_tempo.h"
 #include "marbles/euclid/stage_config.h"
 #include "marbles/euclid/euclid_channel.h"
@@ -588,7 +591,10 @@ void ProcessStage4(IOBuffer::Block* block, size_t size) {
 //     that channel (steps, rotation, gate length, random gate length,
 //     probability). See marbles/euclid/control_surface.h.
 //   * Every channel starts with 16 steps and no hits.
-//   * The LENGTH knob works as in stage 4 (tempo, or the T clock ratio).
+//   * The LENGTH knob sets the tempo, or the T clock ratio when T is patched.
+//   * Tap I: cycles the X clock mode (green: X clocks the X channels,
+//     yellow: X passes through with probability, red: X resets both groups).
+//     Hold I and turn LENGTH: the X group clock ratio.
 //   * The DEJA VU knob and its CV shuffle which jack each pattern plays on.
 //   * EXT is tap tempo (while no T clock is patched).
 euclid::ClockManager stage5_clock;
@@ -600,11 +606,10 @@ euclid::ShuffleSelector stage5_selector;
 euclid::TapTempo stage5_tap;
 int stage5_shuffle = 0;  // position in use
 bool stage5_ready = false;
-int stage5_ratio = euclid::kUnityRatio;
-bool stage5_tempo_active = true;
-bool stage5_previous_t_patched = false;
-float stage5_anchor = 0.0f;
-float stage5_applied_knob = -1.0f;
+euclid::LengthControl stage5_length;
+euclid::ModeButton stage5_mode;
+euclid::PassThrough stage5_pass;
+bool stage5_pass_was_on = false;
 
 // The six channel knobs, in channel order: T1, T2, T3, X1, X2, X3.
 const int stage5_knob_channel[euclid::kNumChannels] = {
@@ -631,6 +636,9 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     stage5_surface.Init(stage5_channels);
     stage5_selector.Init();
     stage5_tap.Init();
+    stage5_length.Init();
+    stage5_mode.Init();
+    stage5_pass.Init();
     stage5_shuffle = 0;
     stage5_clock.set_internal_bpm(euclid::kCentreBpm);
     stage5_ready = true;
@@ -672,36 +680,63 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
   if (stage5_tap.tempo_updated()) {
     stage5_clock.set_internal_bpm(stage5_tap.bpm());
     stage5_clock.RestartInternal();
-    stage5_tempo_active = false;
-    stage5_anchor = length_knob;
+    stage5_length.HoldTempo(length_knob);
   }
   ui.euclid_set_led(
       euclid::BUTTON_EXT,
       stage5_tap.led(stage5_ms) ? euclid::kLedGreen : euclid::kLedOff);
 
-  // The LENGTH knob: internal tempo, or the T clock ratio when T is patched.
-  if (t_patched) {
-    stage5_ratio = euclid::RatioIndex(length_knob, stage5_ratio);
-    stage5_clock.set_ratio(euclid::GROUP_T, stage5_ratio);
-  } else {
-    if (stage5_previous_t_patched) {
-      // A clock was just unplugged: keep its tempo until the knob is moved.
-      stage5_tempo_active = false;
-      stage5_anchor = length_knob;
-    }
-    if (!stage5_tempo_active && fabsf(length_knob - stage5_anchor) > 0.03f) {
-      stage5_tempo_active = true;
-      stage5_ratio = euclid::kUnityRatio;
-      stage5_clock.set_ratio(euclid::GROUP_T, stage5_ratio);
-      stage5_applied_knob = -1.0f;
-    }
-    if (stage5_tempo_active &&
-        fabsf(length_knob - stage5_applied_knob) > 0.002f) {
-      stage5_applied_knob = length_knob;
-      stage5_clock.set_internal_bpm(euclid::TempoBpm(length_knob));
-    }
+  // The I button: a tap cycles the X clock mode. While it is held, the
+  // LENGTH knob sets the X group ratio instead of the tempo / T ratio.
+  float mode_knobs[euclid::kModeButtonKnobs];
+  for (int c = 0; c < euclid::kNumChannels; ++c) mode_knobs[c] = knobs[c];
+  mode_knobs[euclid::kNumChannels] = length_knob;
+  stage5_mode.Update(stage5_ms, buttons[euclid::BUTTON_I], mode_knobs);
+  if (stage5_mode.changed()) {
+    stage5_clock.set_x_mode(stage5_mode.mode());
+    stage5_engine.CutAll();
+    stage5_pass.CutAll();
   }
-  stage5_previous_t_patched = t_patched;
+  switch (stage5_mode.mode()) {
+    case euclid::X_MODE_PASS:
+      ui.euclid_set_led(euclid::BUTTON_I, 0xffff00);
+      break;
+    case euclid::X_MODE_RESET:
+      ui.euclid_set_led(euclid::BUTTON_I, 0xff0000);
+      break;
+    default:
+      ui.euclid_set_led(euclid::BUTTON_I, euclid::kLedGreen);
+      break;
+  }
+
+  // The LENGTH knob: internal tempo, the T clock ratio when T is patched, or
+  // (with I held) the X group ratio.
+  const euclid::LengthOutput stage5_len = stage5_length.Update(
+      length_knob, t_patched, stage5_mode.held());
+  if (stage5_len.tempo_changed) {
+    stage5_clock.set_internal_bpm(stage5_len.bpm);
+  }
+  if (stage5_len.t_ratio_changed) {
+    stage5_clock.set_ratio(euclid::GROUP_T, stage5_len.t_ratio);
+  }
+  if (stage5_len.x_ratio_changed) {
+    stage5_clock.set_ratio(euclid::GROUP_X, stage5_len.x_ratio);
+  }
+
+  // X pass-through mode: the X clock jack is passed to the X channels, each
+  // with a chance of hits / steps.
+  const bool stage5_pass_on =
+      stage5_mode.mode() == euclid::X_MODE_PASS && block->input_patched[1];
+  if (stage5_pass_on != stage5_pass_was_on) {
+    // Patching or unplugging X in pass mode: end every gate cleanly.
+    stage5_engine.CutAll();
+    stage5_pass.CutAll();
+    stage5_pass_was_on = stage5_pass_on;
+  }
+  uint32_t stage5_chance[3];
+  for (int c = 0; c < 3; ++c) {
+    stage5_chance[c] = euclid::PassChance(&stage5_channels[3 + c]);
+  }
 
   for (size_t i = 0; i < size; ++i) {
     euclid::ClockInputs in;
@@ -721,12 +756,14 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     if ((clock.step[0] || clock.step[1]) &&
         stage5_shuffle != stage5_shuffle_wanted) {
       stage5_engine.CutAll();
+      stage5_pass.CutAll();
       stage5_shuffle = stage5_shuffle_wanted;
     }
 
     for (int g = 0; g < euclid::kNumGroups; ++g) {
       if (!clock.step[g]) continue;
       for (int c = g * 3; c < g * 3 + 3; ++c) {
+        if (g == euclid::GROUP_X && stage5_pass_on) continue;
         euclid::EuclidChannel& channel = stage5_channels[c];
         if (channel.Tick(clock.step_index[g], stage5_rng.Next())) {
           const uint32_t length = euclid::ComputeGateLength(
@@ -738,8 +775,17 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
         }
       }
     }
-    const uint8_t bits =
-        euclid::PermuteBits(stage5_engine.Process(), stage5_shuffle);
+    const uint8_t pass_bits = stage5_pass.Process(
+        (block->input[1][i] & GATE_FLAG_RISING) != 0,
+        (block->input[1][i] & GATE_FLAG_HIGH) != 0,
+        stage5_pass_on, stage5_chance, &stage5_rng);
+    uint8_t engine_bits = stage5_engine.Process();
+    if (stage5_pass_on) {
+      // X channels carry the passed-through clock, not the patterns.
+      engine_bits = static_cast<uint8_t>((engine_bits & 0x07) |
+                                         (pass_bits << 3));
+    }
+    const uint8_t bits = euclid::PermuteBits(engine_bits, stage5_shuffle);
 
     block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
     block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;

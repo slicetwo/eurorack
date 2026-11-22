@@ -42,6 +42,20 @@ enum ClockGroupIndex {
   kNumGroups = 2
 };
 
+// What the X clock jack does once a cable is in it (see the I button):
+//   INDEPENDENT: it clocks the X group.
+//   PASS:        it does not clock anything here; each X output passes the
+//                incoming pulses with a probability (done outside this class).
+//   RESET:       each edge restarts both groups, so the next tick of each plays
+//                step 1. The X group follows T.
+// With nothing in the jack, all three behave the same: X follows T.
+enum XClockMode {
+  X_MODE_INDEPENDENT = 0,
+  X_MODE_PASS = 1,
+  X_MODE_RESET = 2,
+  kNumXModes = 3
+};
+
 struct ClockInputs {
   bool t_edge;     // rising edge on the T clock jack this sample
   bool t_high;     // level of the T clock jack this sample
@@ -71,7 +85,13 @@ class ClockManager {
     }
     previous_t_patched_ = false;
     previous_x_patched_ = false;
+    x_mode_ = X_MODE_INDEPENDENT;
   }
+
+  void set_x_mode(int mode) {
+    x_mode_ = (mode < 0 || mode >= kNumXModes) ? X_MODE_INDEPENDENT : mode;
+  }
+  int x_mode() const { return x_mode_; }
 
   void set_internal_bpm(float bpm) { internal_.set_bpm(bpm); }
   // The next sample starts a new internal beat (to line up with a tap).
@@ -91,21 +111,29 @@ class ClockManager {
     // The internal clock always runs, so it is in phase when it is needed.
     const bool internal_edge = internal_.Process();
 
+    // Only in the independent mode does the X clock jack clock the X group.
+    const bool x_clocks_group = in.x_patched && x_mode_ == X_MODE_INDEPENDENT;
+
     Source wanted[kNumGroups];
     wanted[GROUP_T] = in.t_patched ? SOURCE_T : SOURCE_INTERNAL;
-    wanted[GROUP_X] = in.x_patched ? SOURCE_X
+    wanted[GROUP_X] = x_clocks_group ? SOURCE_X
                     : (in.t_patched ? SOURCE_T : SOURCE_INTERNAL);
+
+    // Reset mode: an X clock edge restarts both groups.
+    if (x_mode_ == X_MODE_RESET && in.x_patched && in.x_edge) {
+      ResetGroups();
+    }
 
     // A group that loses its external clock keeps the last measured tempo.
     // Adopt it before the group switches over (T has priority).
     if (previous_t_patched_ && !in.t_patched) {
       AdoptTempo(GROUP_T);
-    } else if (previous_x_patched_ && !in.x_patched &&
+    } else if (previous_x_patched_ && !x_clocks_group &&
                wanted[GROUP_X] == SOURCE_INTERNAL) {
       AdoptTempo(GROUP_X);
     }
     previous_t_patched_ = in.t_patched;
-    previous_x_patched_ = in.x_patched;
+    previous_x_patched_ = x_clocks_group;
 
     for (int g = 0; g < kNumGroups; ++g) {
       if (wanted[g] != source_[g]) {
@@ -123,7 +151,7 @@ class ClockManager {
       bool edge = false;
       switch (source_[g]) {
         case SOURCE_T: edge = in.t_patched && in.t_edge; break;
-        case SOURCE_X: edge = in.x_patched && in.x_edge; break;
+        case SOURCE_X: edge = x_clocks_group && in.x_edge; break;
         case SOURCE_INTERNAL: edge = internal_edge; break;
       }
       out->step[g] = ratio_[g].Process(edge);
@@ -165,6 +193,7 @@ class ClockManager {
   Source source_[kNumGroups];
   bool previous_t_patched_;
   bool previous_x_patched_;
+  int x_mode_;
 };
 
 }  // namespace euclid

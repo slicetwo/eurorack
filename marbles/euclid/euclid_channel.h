@@ -54,6 +54,13 @@ class EuclidChannel {
   void set_random_pct(int pct) { random_pct_ = Clamp(pct, 0, 100); }
   void set_probability_pct(int pct) { probability_pct_ = Clamp(pct, 0, 100); }
 
+  // Apply staged pattern settings now instead of at the next tick. Used for
+  // a channel that is not being ticked (the X channels in pass-through mode)
+  // so that hits() and steps() still follow the knobs.
+  void Refresh() {
+    if (dirty_) Commit();
+  }
+
   int steps() const { return steps_; }
   int hits() const { return hits_; }
   int rotation() const { return rotation_; }

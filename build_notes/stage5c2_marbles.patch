@@ -1,0 +1,13 @@
+--- a/marbles/marbles.cc
++++ b/marbles/marbles.cc
+@@ -735,9 +735,7 @@
+   }
+   uint32_t stage5_chance[3];
+   for (int c = 0; c < 3; ++c) {
+-    const euclid::EuclidChannel& ch = stage5_channels[3 + c];
+-    stage5_chance[c] = static_cast<uint32_t>(ch.hits()) * euclid::kPassAlways /
+-                       static_cast<uint32_t>(ch.steps());
++    stage5_chance[c] = euclid::PassChance(&stage5_channels[3 + c]);
+   }
+ 
+   for (size_t i = 0; i < size; ++i) {

@@ -5,6 +5,9 @@
 
 #include "marbles/euclid/clock_manager.h"
 #include "marbles/euclid/control_surface.h"
+#include "marbles/euclid/length_control.h"
+#include "marbles/euclid/mode_button.h"
+#include "marbles/euclid/pass_through.h"
 #include "marbles/euclid/rng.h"
 #include "marbles/euclid/shuffle.h"
 #include "marbles/euclid/tap_tempo.h"
@@ -35,6 +38,16 @@ float libm_check_entry(float knob, uint32_t n) {
   tap.Update(n, false, knobs, true);
   acc_extra += static_cast<float>(selector.Process(knob)) + tap.bpm() +
       static_cast<float>(PermuteBits(static_cast<uint8_t>(n), 3));
+  static LengthControl length;
+  static ModeButton mode_button;
+  static PassThrough pass;
+  const LengthOutput lo = length.Update(knob, n & 1, n & 2);
+  acc_extra += lo.bpm + static_cast<float>(lo.t_ratio + lo.x_ratio);
+  float seven[kModeButtonKnobs] = {knob, knob, knob, knob, knob, knob, knob};
+  mode_button.Update(n, n & 4, seven);
+  clock.set_x_mode(mode_button.mode());
+  const uint32_t chance[3] = {kPassAlways, 100, 0};
+  acc_extra += static_cast<float>(pass.Process(n & 1, n & 2, true, chance, &rng));
   engine.CutAll();
   clock.RestartInternal();
   acc_extra = rng.Float01() + static_cast<float>(surface.page());

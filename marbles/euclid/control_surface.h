@@ -20,7 +20,12 @@
 // the current page. So nothing ever jumps.
 //
 // LED feedback (the modifier button's own LED, only while it is held):
-//   steady on     the page is active
+//   steady green  the page is active, nothing is waiting
+// Buttons with a red LED (E, B, M) show a knob that is waiting to catch its
+// value as a colour: red when it is far away, fading through orange and
+// yellow to green as it comes close; at the value the LED is green. With
+// several knobs waiting, the closest one sets the colour.
+// Buttons with a green-only LED (t DEJA VU, X DEJA VU) instead show:
 //   fast blink    a knob has been turned but is still waiting to catch its value
 //   brief off     a knob just caught its value
 // LEDs of buttons that are not held stay off.
@@ -35,6 +40,7 @@
 
 #include "marbles/euclid/euclid_channel.h"
 #include "marbles/euclid/gate_engine.h"
+#include "marbles/euclid/led_pwm.h"
 
 namespace marbles {
 namespace euclid {
@@ -67,6 +73,9 @@ static const float kMovedThreshold = 0.03f;      // knob travel that counts as "
 static const float kQuantizeHysteresis = 0.6f;   // in whole values
 static const uint32_t kCatchFlashMs = 120;
 static const uint32_t kBlinkHalfPeriodMs = 60;
+// A waiting knob this far (in knob travel, 0..1) from its value, or further,
+// shows pure red.
+static const float kFadeRange = 0.5f;
 
 const uint32_t kLedOff = 0;
 const uint32_t kLedGreen = 0x00ff00;
@@ -123,6 +132,7 @@ class ControlSurface {
     first_update_ = false;
 
     bool waiting = false;
+    float nearest = 1.0f;  // distance of the closest waiting knob
     for (int c = 0; c < kNumChannels; ++c) {
       const float pos = KnobPosition(knobs[c]);
       int lo, hi;
@@ -137,6 +147,7 @@ class ControlSurface {
       }
 
       bool caught_now = false;
+      float distance = 1.0f;
       if (locked_[c]) {
         float target = 0.0f;
         float tolerance = 1.0f;  // a page with a single value is always caught
@@ -148,6 +159,7 @@ class ControlSurface {
         }
         const float before = prev_pos_[c] - target;
         const float after = pos - target;
+        distance = Abs(after);
         if (Abs(after) <= tolerance || before * after < 0.0f) {
           locked_[c] = false;
           caught_now = true;
@@ -167,14 +179,19 @@ class ControlSurface {
         flash_until_ms_ = now_ms + kCatchFlashMs;
         moved_[c] = false;
       }
-      if (locked_[c] && moved_[c]) waiting = true;
+      if (locked_[c] && moved_[c]) {
+        waiting = true;
+        if (distance < nearest) nearest = distance;
+      }
       prev_pos_[c] = pos;
     }
 
     for (int b = 0; b < kNumButtons; ++b) led_[b] = kLedOff;
     if (page_ != PAGE_HITS) {
       uint32_t color = kLedGreen;
-      if (waiting) {
+      if (HasRedLed(ButtonOfPage(page_))) {
+        if (waiting) color = LedFadeColor(1.0f - nearest / kFadeRange);
+      } else if (waiting) {
         color = ((now_ms / kBlinkHalfPeriodMs) & 1) ? kLedGreen : kLedOff;
       } else if (static_cast<int32_t>(flash_until_ms_ - now_ms) > 0) {
         color = kLedOff;
@@ -222,6 +239,12 @@ class ControlSurface {
       case BUTTON_PROBABILITY: return PAGE_PROBABILITY;
       default: return PAGE_HITS;
     }
+  }
+
+  // The E, B and M LEDs have red as well as green (t DEJA VU and X DEJA VU are
+  // green only). Only page buttons are asked.
+  static bool HasRedLed(int button) {
+    return button != BUTTON_STEPS && button != BUTTON_ROTATION;
   }
 
   static int ButtonOfPage(int page) {

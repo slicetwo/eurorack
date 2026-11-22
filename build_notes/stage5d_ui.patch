@@ -1,0 +1,22 @@
+--- a/marbles/ui.cc
++++ b/marbles/ui.cc
+@@ -36,6 +36,7 @@
+ #include "marbles/cv_reader.h"
+ #include "marbles/scale_recorder.h"
+ #include "marbles/euclid/stage_config.h"
++#include "marbles/euclid/led_pwm.h"
+ 
+ namespace marbles {
+ 
+@@ -130,8 +131,10 @@
+   // The Euclidean firmware reads the buttons itself (euclid_pressed) and sets
+   // the LEDs itself (euclid_set_led). No events, no original UI.
+   leds_.Clear();
++  const uint32_t euclid_ms = system_clock.milliseconds();
+   for (int i = 0; i < LED_LAST; ++i) {
+-    leds_.set(static_cast<Led>(i), euclid_led_[i]);
++    // Colours with an intensity (the pickup fade) are made by quick switching.
++    leds_.set(static_cast<Led>(i), euclid::LedPwmColor(euclid_led_[i], euclid_ms));
+   }
+   leds_.Write();
+   return;

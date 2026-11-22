@@ -193,7 +193,7 @@ static void TestHitsPickup() {
 static void TestPickupFromBelowAndJump() {
   Rig rig;
   rig.Turn(0, 0.0f);   // catch at 0
-  rig.Turn(0, 0.8f);   // 13 hits
+  rig.Turn(0, 0.82f);  // 13 hits
   CHECK(rig.V(0, PAGE_HITS) == 13, "13 hits, got %d", rig.V(0, PAGE_HITS));
   // Give the gate length a middle value (it starts at the stock 1 percent),
   // then bring the knob back to the 13 hits at 0.8.
@@ -204,7 +204,7 @@ static void TestPickupFromBelowAndJump() {
   const int gate_mid = rig.V(0, PAGE_GATE);
   CHECK(gate_mid >= 49 && gate_mid <= 51, "gate set to the middle, got %d", gate_mid);
   rig.Release(BUTTON_GATE);
-  rig.Turn(0, 0.8f);
+  rig.Turn(0, 0.82f);
   CHECK(rig.V(0, PAGE_HITS) == 13, "hits still 13, got %d", rig.V(0, PAGE_HITS));
   // Page change: the gate length is stored in the middle; the knob is at 0.8,
   // far from it, so it is locked and turning it toward the value changes
@@ -424,6 +424,66 @@ static void TestNoisySteadyKnobs() {
   }
 }
 
+// A noisy knob (a worn pot, a noisy supply) must not make the hit count flicker
+// or make a value hard to land on. Noise of up to 0.3 of a whole value either
+// way: the hysteresis band (2 x 0.85 - 1 = 0.7 of a value) is wider than the
+// 0.6 the noise can swing, so once a value changes it cannot change back.
+static void TestHeavyKnobNoise() {
+  const int ranges[][2] = {{0, 8}, {0, 16}, {0, 32}, {1, 32}, {0, 31}};
+  for (size_t r = 0; r < sizeof(ranges) / sizeof(ranges[0]); ++r) {
+    const int lo = ranges[r][0], hi = ranges[r][1];
+    const float span = static_cast<float>(hi - lo);
+    const float amp = 0.3f / span;          // 0.3 of a value, in knob travel
+    TRng rng(900 + r);
+    // Slow sweep up through the noise: never goes back, never skips.
+    int cur = lo, last = lo, visited = 1;
+    for (int i = 0; i <= 40000; ++i) {
+      float pos = i / 40000.0f + (rng.Float01() - 0.5f) * 2.0f * amp;
+      if (pos < 0.0f) pos = 0.0f;
+      if (pos > 1.0f) pos = 1.0f;
+      cur = ControlSurface::Quantize(pos, lo, hi, cur);
+      CHECK(cur >= last, "range %d..%d: flickered back from %d to %d (sweep up)", lo, hi, last, cur);
+      CHECK(cur - last <= 1, "range %d..%d: skipped %d to %d", lo, hi, last, cur);
+      if (cur != last) ++visited;
+      last = cur;
+    }
+    CHECK(cur == hi && visited == hi - lo + 1, "range %d..%d: top %d, visited %d", lo, hi, cur, visited);
+    for (int i = 40000; i >= 0; --i) {
+      float pos = i / 40000.0f + (rng.Float01() - 0.5f) * 2.0f * amp;
+      if (pos < 0.0f) pos = 0.0f;
+      if (pos > 1.0f) pos = 1.0f;
+      cur = ControlSurface::Quantize(pos, lo, hi, cur);
+      CHECK(cur <= last, "range %d..%d: flickered up from %d to %d (sweep down)", lo, hi, last, cur);
+      last = cur;
+    }
+    CHECK(cur == lo, "range %d..%d: bottom %d", lo, hi, cur);
+    // At rest anywhere, from either side: at most one change, never flicker.
+    for (int dir = 0; dir < 2; ++dir) {
+      for (int k = 0; k <= 400; ++k) {
+        const float rest = k / 400.0f;
+        int v = dir ? hi : lo;
+        const int n = 400;
+        for (int i = 1; i <= n; ++i) {      // arrive without noise
+          const float from = dir ? 1.0f : 0.0f;
+          v = ControlSurface::Quantize(from + (rest - from) * i / n, lo, hi, v);
+        }
+        int changes = 0;
+        for (int i = 0; i < 300; ++i) {
+          float pos = rest + (rng.Float01() - 0.5f) * 2.0f * amp;
+          if (pos < 0.0f) pos = 0.0f;
+          if (pos > 1.0f) pos = 1.0f;
+          const int nv = ControlSurface::Quantize(pos, lo, hi, v);
+          if (nv != v) ++changes;
+          v = nv;
+        }
+        // A rest point within the noise of a threshold may tip over once;
+        // it must never go back and forth.
+        CHECK(changes <= 1, "range %d..%d at rest %.4f from %s: %d changes", lo, hi, rest, dir ? "above" : "below", changes);
+      }
+    }
+  }
+}
+
 // Random button presses and knob moves. Invariants checked after every update.
 static void TestFuzz() {
   for (uint32_t seed = 1; seed <= 150; ++seed) {
@@ -607,6 +667,7 @@ int main() {
   TestModifierPriority();
   TestLeds();
   TestNoisySteadyKnobs();
+  TestHeavyKnobNoise();
   TestFuzz();
   TestEndToEnd();
   TestRng();

@@ -94,7 +94,7 @@ enum Button {
 // Tuning constants.
 static const float kKnobMargin = 0.02f;          // dead zone at each end of a knob
 static const float kMovedThreshold = 0.03f;      // knob travel that counts as "turned"
-static const float kQuantizeHysteresis = 0.6f;   // in whole values
+static const float kQuantizeHysteresis = 0.85f;  // in whole values
 static const uint32_t kCatchFlashMs = 120;
 static const uint32_t kBlinkHalfPeriodMs = 60;
 // A waiting knob this far (in knob travel, 0..1) from its value, or further,

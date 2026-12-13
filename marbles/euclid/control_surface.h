@@ -6,7 +6,7 @@
 // channel:
 //
 //   (nothing)            hits, 0 up to the channel's step count
-//   t DEJA VU button     steps, 1 to 32
+//   t DEJA VU button     steps, 1 to 16
 //   X DEJA VU button     rotation, 0 to steps - 1
 //   E (upper left)       gate length, 1 to 99 percent
 //   B (lower left)       random gate length amount, 0 to 100 percent
@@ -94,8 +94,16 @@ enum Button {
 // Tuning constants.
 static const float kKnobMargin = 0.02f;          // dead zone at each end of a knob
 static const float kMovedThreshold = 0.03f;      // knob travel that counts as "turned"
-static const float kQuantizeHysteresis = 0.85f;  // in whole values
+static const float kQuantizeHysteresis = 0.7f;  // in whole values
 static const uint32_t kCatchFlashMs = 120;
+// The LED that shows how far a locked hits knob is from its stored value. It
+// is green only, so distance is shown as brightness (dim = far, bright =
+// close). The LED driver makes 8 brightness steps; the top one is kept for
+// the catch flash.
+static const int kHitsPickupLed = BUTTON_EXT;
+// Hits are close together (a step is a few percent of the knob), so that
+// page fades over a shorter distance than the others.
+static const float kHitsFadeRange = 0.3f;
 static const uint32_t kBlinkHalfPeriodMs = 60;
 // A waiting knob this far (in knob travel, 0..1) from its value, or further,
 // shows pure red.
@@ -134,6 +142,7 @@ class ControlSurface {
     order_counter_ = 0;
     page_ = PAGE_HITS;
     first_update_ = true;
+    boot_follow_ = false;
     flash_until_ms_ = 0;
   }
 
@@ -170,6 +179,12 @@ class ControlSurface {
     }
 
     const bool page_changed = first_update_ || page != page_;
+    // Right after power-up (and with no modifier held) the hits follow the
+    // knobs as they are, whatever hits were saved. The other pages come back
+    // from flash, but hits are plain knob positions, so a knob at 0 must mean
+    // no gates at power-up.
+    const bool boot_follow = boot_follow_ && page == PAGE_HITS;
+    boot_follow_ = false;
     page_ = page;
     first_update_ = false;
 
@@ -179,6 +194,14 @@ class ControlSurface {
       const float pos = KnobPosition(knobs[c]);
       int lo, hi;
       Range(c, page_, &lo, &hi);
+      if (boot_follow) {
+        int h = lo + static_cast<int>(pos * static_cast<float>(hi - lo) + 0.5f);
+        if (h > hi) h = hi;
+        if (h != value_[c][PAGE_HITS]) {
+          value_[c][PAGE_HITS] = h;
+          Apply(c, PAGE_HITS);
+        }
+      }
       const int stored = Effective(c, page_);
 
       if (page_changed) {
@@ -239,6 +262,14 @@ class ControlSurface {
         color = kLedOff;
       }
       led_[ButtonOfPage(page_)] = color;
+    } else if (waiting) {
+      // Hits page, after a modifier was let go: a hits knob that is still
+      // locked and has been turned shows how far it is from its stored value
+      // on the EXT LED (dim far away, brighter close).
+      led_[kHitsPickupLed] = HitsPickupBrightness(1.0f - nearest / kHitsFadeRange);
+    } else if (static_cast<int32_t>(flash_until_ms_ - now_ms) > 0) {
+      // A hits knob just caught its stored value: one short green flash.
+      led_[kHitsPickupLed] = kLedGreen;
     }
   }
 
@@ -263,6 +294,7 @@ class ControlSurface {
       moved_[c] = false;
     }
     first_update_ = true;
+    boot_follow_ = true;
   }
 
   // Back to the stock settings (see the header comment). The hits follow the
@@ -298,6 +330,15 @@ class ControlSurface {
   }
   int fill_offset(int channel) const { return fill_offset_[channel]; }
   int fill_depth(int channel) const { return Effective(channel, PAGE_FILL); }
+
+  // Green brightness for a closeness of 0 (far) to 1 (close): 1/8 to 7/8 of
+  // full, in the steps the LED driver can make. Full brightness is the catch.
+  static uint32_t HitsPickupBrightness(float closeness) {
+    if (closeness < 0.0f) closeness = 0.0f;
+    if (closeness > 1.0f) closeness = 1.0f;
+    const uint32_t duty = 1u + static_cast<uint32_t>(closeness * 6.99f);
+    return (duty * 32u) << 8;
+  }
 
   uint32_t led(int button) const { return led_[button]; }
   int page() const { return page_; }
@@ -417,6 +458,7 @@ class ControlSurface {
   uint32_t flash_until_ms_;
   int page_;
   bool first_update_;
+  bool boot_follow_;   // set by Import(): the first Update() takes the hits from the knobs
 };
 
 }  // namespace euclid

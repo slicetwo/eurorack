@@ -24,6 +24,10 @@ static const float kFillCvGain = 1.06f;
 // A value changes only when the exact result is this far (in whole hits) from
 // the current one, which is a little more than the half where rounding flips.
 static const float kFillHysteresis = 0.6f;
+// An open jack can read a little above or below 0 V. Anything within this
+// distance of zero (0.05 of 5 V, so 0.25 V) counts as zero; beyond it the
+// scale is stretched so that +-5 V still reaches full effect.
+static const float kFillDeadZone = 0.05f;
 
 class FillCv {
  public:
@@ -40,6 +44,13 @@ class FillCv {
     cv *= kFillCvGain;
     if (cv > 1.0f) cv = 1.0f;
     if (cv < -1.0f) cv = -1.0f;
+    if (cv > -kFillDeadZone && cv < kFillDeadZone) {
+      cv = 0.0f;
+    } else if (cv > 0.0f) {
+      cv = (cv - kFillDeadZone) / (1.0f - kFillDeadZone);
+    } else {
+      cv = (cv + kFillDeadZone) / (1.0f - kFillDeadZone);
+    }
     if (depth_pct < 0) depth_pct = 0;
     if (depth_pct > 100) depth_pct = 100;
     if (steps < 0) steps = 0;

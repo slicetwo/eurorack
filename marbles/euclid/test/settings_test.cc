@@ -730,14 +730,18 @@ static void TestSurfaceExportImport() {
   SavedSettings out = DefaultSettings();
   cs.Export(&out);
   CHECK(out.value[0][SAVED_HITS] == 20, "raw hits kept");
-  // Knobs stay locked until they reach the loaded value.
+  // At power-up the hits follow the knobs (a knob at 0 means no hits); every
+  // other saved value comes back unchanged.
   float knobs[kNumChannels] = {0, 0, 0, 0, 0, 0};
   bool buttons[kNumButtons] = {false};
   cs.Update(knobs, buttons, 1000);
-  CHECK(cs.locked(0), "locked after loading");
   SavedSettings after = DefaultSettings();
   cs.Export(&after);
-  CHECK(SettingsEqual(out, after), "a locked knob changes nothing");
+  CHECK(after.value[0][SAVED_HITS] == 0, "hits follow the knob at power-up, got %d", after.value[0][SAVED_HITS]);
+  for (int p = 0; p < kSavedPages; ++p) {
+    if (p == SAVED_HITS) continue;
+    CHECK(after.value[0][p] == out.value[0][p], "page %d comes back from flash", p);
+  }
 }
 
 static void TestLengthSetRatio() {

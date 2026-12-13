@@ -254,8 +254,8 @@ static void TestPageHoldsAndReleases() {
   rig.Press(BUTTON_STEPS);
   CHECK(rig.cs.page() == PAGE_STEPS, "steps page");
   CHECK(rig.V(1, PAGE_STEPS) == 16, "steps unchanged on entry");
-  rig.Turn(1, 15.0f / 31.0f);   // 16 steps = catch point
-  rig.Turn(1, 7.0f / 31.0f);    // 8 steps
+  rig.Turn(1, 1.0f);            // 16 steps = catch point (top of the range)
+  rig.Turn(1, 7.0f / 15.0f);    // 8 steps
   CHECK(rig.V(1, PAGE_STEPS) == 8, "steps 8, got %d", rig.V(1, PAGE_STEPS));
   rig.Release(BUTTON_STEPS);
   CHECK(rig.cs.page() == PAGE_HITS, "back to hits page");
@@ -280,14 +280,13 @@ static void TestStepsClampAndRestore() {
   rig.Turn(0, 0.75f);  // 12 hits of 16
   CHECK(rig.V(0, PAGE_HITS) == 12, "12 hits");
   rig.Press(BUTTON_STEPS);
-  rig.Turn(0, 15.0f / 31.0f);
-  rig.Turn(0, 7.0f / 31.0f);  // 8 steps
+  rig.Turn(0, 1.0f);
+  rig.Turn(0, 7.0f / 15.0f);  // 8 steps
   CHECK(rig.V(0, PAGE_STEPS) == 8, "8 steps");
   CHECK(rig.V(0, PAGE_HITS) == 8, "shown hits clamped to 8");
   rig.channels[0].Tick(0, 0);
   CHECK(rig.channels[0].hits() == 8, "channel hits clamped");
-  rig.Turn(0, 1.0f);  // 32 steps
-  rig.Turn(0, 15.0f / 31.0f);  // back to 16
+  rig.Turn(0, 1.0f);  // back to 16
   rig.Release(BUTTON_STEPS);
   CHECK(rig.V(0, PAGE_STEPS) == 16, "16 steps again, got %d", rig.V(0, PAGE_STEPS));
   CHECK(rig.V(0, PAGE_HITS) == 12, "hits restored to 12, got %d", rig.V(0, PAGE_HITS));
@@ -305,7 +304,7 @@ static void TestRotationRange() {
   rig.Release(BUTTON_ROTATION);
   // One-step pattern: rotation can only be 0 and is always "caught".
   rig.Press(BUTTON_STEPS);
-  rig.Turn(3, 15.0f / 31.0f);
+  rig.Turn(3, 1.0f);
   rig.Turn(3, 0.0f);
   CHECK(rig.V(3, PAGE_STEPS) == 1, "1 step");
   rig.Release(BUTTON_STEPS);
@@ -319,7 +318,7 @@ static void TestEnds() {
   const int pages[] = {PAGE_STEPS, PAGE_GATE, PAGE_RANDOM, PAGE_PROBABILITY};
   const int buttons[] = {BUTTON_STEPS, BUTTON_GATE, BUTTON_RANDOM, BUTTON_PROBABILITY};
   const int los[] = {1, 1, 0, 0};
-  const int his[] = {32, 99, 100, 100};
+  const int his[] = {16, 99, 100, 100};
   for (int i = 0; i < 4; ++i) {
     rig.Press(buttons[i]);
     // Catch first, then go to both ends.
@@ -333,7 +332,7 @@ static void TestEnds() {
   }
   // The values reach the channel.
   rig.channels[4].Tick(0, 0);
-  CHECK(rig.channels[4].steps() == 32, "steps reach channel");
+  CHECK(rig.channels[4].steps() == 16, "steps reach channel");
   CHECK(rig.channels[4].gate_pct() == 99, "gate reaches channel");
   CHECK(rig.channels[4].random_pct() == 100, "random reaches channel");
   CHECK(rig.channels[4].probability_pct() == 100, "probability reaches channel");
@@ -375,9 +374,9 @@ static void TestLeds() {
     CHECK(rig.cs.led(b) == (b == BUTTON_STEPS ? kLedGreen : kLedOff), "held page LED only, button %d", b);
   }
   // Turn a knob that is waiting to catch: the LED blinks.
-  rig.raw[0] = Raw(0.9f);
+  rig.raw[0] = Raw(0.5f);
   rig.Update();
-  rig.raw[0] = Raw(0.95f);
+  rig.raw[0] = Raw(0.6f);
   rig.Update();
   int on = 0, off = 0;
   for (int i = 0; i < 400; ++i) {
@@ -386,11 +385,11 @@ static void TestLeds() {
   }
   CHECK(on > 100 && off > 100, "waiting knob makes the LED blink (on %d off %d)", on, off);
   CHECK(rig.cs.locked(0), "still locked");
-  // Bring it back through the stored value (16 steps = 0.4839): it catches,
+  // Bring it back through the stored value (16 steps = the top of the knob): it catches,
   // the LED goes off briefly, then steady on.
   bool saw_flash = false;
   for (int i = 0; i < 300; ++i) {
-    rig.raw[0] = Raw(0.95f - i * 0.002f);
+    rig.raw[0] = Raw(0.6f + i * 0.0015f);
     rig.Update();
     if (!rig.cs.locked(0) && rig.cs.led(BUTTON_STEPS) == kLedOff) saw_flash = true;
   }
@@ -433,7 +432,7 @@ static void TestHeavyKnobNoise() {
   for (size_t r = 0; r < sizeof(ranges) / sizeof(ranges[0]); ++r) {
     const int lo = ranges[r][0], hi = ranges[r][1];
     const float span = static_cast<float>(hi - lo);
-    const float amp = 0.3f / span;          // 0.3 of a value, in knob travel
+    const float amp = 0.18f / span;          // 0.18 of a value, in knob travel
     TRng rng(900 + r);
     // Slow sweep up through the noise: never goes back, never skips.
     int cur = lo, last = lo, visited = 1;
@@ -581,8 +580,8 @@ static void TestEndToEnd() {
   Rig rig;
   // Channel 0: steps 8, hits 5.
   rig.Press(BUTTON_STEPS);
-  rig.Turn(0, 15.0f / 31.0f);
-  rig.Turn(0, 7.0f / 31.0f);
+  rig.Turn(0, 1.0f);
+  rig.Turn(0, 7.0f / 15.0f);
   rig.Release(BUTTON_STEPS);
   rig.Turn(0, 0.0f);
   rig.Turn(0, 5.0f / 8.0f);
@@ -654,6 +653,133 @@ static void TestRng() {
   for (int i = 0; i < 1000000; ++i) { if (s.Next() == 0) { CHECK(false, "zero state"); break; } }
 }
 
+// The module's longest pattern is 16 steps: a bigger request is clamped, and a
+// bigger value from an older saved record is clamped when applied.
+static void TestSixteenStepLimit() {
+  Rig rig;
+  rig.channels[0].SetSteps(32);
+  rig.channels[0].Tick(0, 0);
+  CHECK(rig.channels[0].steps() == 16, "32 steps clamped to 16, got %d", rig.channels[0].steps());
+  rig.channels[0].SetHits(40);
+  rig.channels[0].Tick(1, 0);
+  CHECK(rig.channels[0].hits() <= 16, "hits clamped");
+  CHECK(kMaxSteps == 16 && kBuilderMaxSteps == 32, "limits");
+  rig.Press(BUTTON_STEPS);
+  rig.Turn(2, 1.0f);
+  CHECK(rig.V(2, PAGE_STEPS) == 16, "knob top is 16 steps");
+  rig.Turn(2, 0.0f);
+  CHECK(rig.V(2, PAGE_STEPS) == 1, "knob bottom is 1 step");
+  // 8 steps sits just under half-way, so it lands with the knob near the middle.
+  rig.Turn(2, 1.0f);
+  rig.Turn(2, 7.0f / 15.0f);
+  CHECK(rig.V(2, PAGE_STEPS) == 8, "8 steps at 47%% of the travel");
+  rig.Turn(2, 0.5f);
+  CHECK(rig.V(2, PAGE_STEPS) == 8 || rig.V(2, PAGE_STEPS) == 9, "middle of the knob is 8 or 9");
+}
+
+// At power-up the hits follow the knobs, whatever was saved; everything else
+// comes back from flash.
+static void TestBootFollowsKnobs() {
+  for (int trial = 0; trial < 3; ++trial) {
+    EuclidChannel channels[kNumChannels];
+    ControlSurface cs;
+    cs.Init(channels);
+    SavedSettings s = DefaultSettings();
+    for (int c = 0; c < kNumChannels; ++c) {
+      s.value[c][SAVED_HITS] = 8;
+      s.value[c][SAVED_STEPS] = 16;
+      s.value[c][SAVED_ROTATION] = 3;
+      s.value[c][SAVED_GATE] = 40;
+    }
+    cs.Import(s);
+    float knobs[kNumChannels];
+    const float where[3] = {0.0f, 0.5f, 1.0f};
+    for (int c = 0; c < kNumChannels; ++c) knobs[c] = Raw(where[trial]);
+    bool buttons[kNumButtons] = {false};
+    cs.Update(knobs, buttons, 1000);
+    const int expected[3] = {0, 8, 16};
+    for (int c = 0; c < kNumChannels; ++c) {
+      CHECK(cs.value(c, PAGE_HITS) == expected[trial], "trial %d channel %d hits %d", trial, c, cs.value(c, PAGE_HITS));
+      channels[c].Tick(0, 0);
+      CHECK(channels[c].hits() == expected[trial], "channel really has %d hits, got %d", expected[trial], channels[c].hits());
+      CHECK(cs.value(c, PAGE_STEPS) == 16 && cs.value(c, PAGE_ROTATION) == 3 && cs.value(c, PAGE_GATE) == 40, "other pages restored");
+    }
+    // The knobs are live right away: a small turn changes the hits normally.
+    knobs[0] = Raw(where[trial] > 0.5f ? 0.5f : 1.0f);
+    for (int i = 0; i < 50; ++i) cs.Update(knobs, buttons, 1001 + i);
+    CHECK(cs.value(0, PAGE_HITS) != expected[trial], "knob works after boot");
+  }
+  // Holding a modifier at power-up: the knob is for that page, hits stay as saved.
+  {
+    EuclidChannel channels[kNumChannels];
+    ControlSurface cs;
+    cs.Init(channels);
+    SavedSettings s = DefaultSettings();
+    for (int c = 0; c < kNumChannels; ++c) s.value[c][SAVED_HITS] = 8;
+    cs.Import(s);
+    float knobs[kNumChannels];
+    for (int c = 0; c < kNumChannels; ++c) knobs[c] = Raw(0.0f);
+    bool buttons[kNumButtons] = {false};
+    buttons[BUTTON_STEPS] = true;
+    cs.Update(knobs, buttons, 1000);
+    CHECK(cs.value(0, PAGE_HITS) == 8, "hits untouched when a modifier is held at power-up");
+  }
+}
+
+static void TestHitsPickupLed() {
+  Rig rig;
+  // Hits 8 on knob 0 (16 steps: the middle of the knob); the knob starts locked at hits 0.
+  rig.Turn(0, 0.0f);
+  rig.Turn(0, 0.5f);
+  CHECK(rig.V(0, PAGE_HITS) == 8, "hits 8");
+  // Use the knob as a modifier: GATE held, knob moved away.
+  rig.Press(BUTTON_GATE);
+  rig.Turn(0, 0.9f);
+  rig.Release(BUTTON_GATE);
+  CHECK(rig.V(0, PAGE_HITS) == 8, "hits unchanged by the modifier");
+  CHECK(rig.cs.locked(0), "hits knob locked after the modifier");
+  // Not turned yet: no LED.
+  for (int b = 0; b < kNumButtons; ++b) CHECK(rig.cs.led(b) == kLedOff, "no LED before the knob is turned");
+  // Turn it towards the stored value: the EXT LED shows red, fading to green.
+  rig.Turn(0, 0.8f);
+  const uint32_t far = rig.cs.led(BUTTON_EXT);
+  CHECK(rig.cs.locked(0), "still locked");
+  CHECK(far != kLedOff && far != kLedGreen && (far & 0xff00ffu) == 0, "far: dim green 0x%06x", static_cast<unsigned>(far));
+  for (int b = 0; b < kNumButtons; ++b) {
+    if (b != BUTTON_EXT) CHECK(rig.cs.led(b) == kLedOff, "only the EXT LED, button %d", b);
+  }
+  rig.Turn(0, 0.58f);
+  const uint32_t near = rig.cs.led(BUTTON_EXT);
+  CHECK(rig.cs.locked(0), "still locked near");
+  // Green grows, red shrinks as the knob comes closer.
+  CHECK(((near >> 8) & 0xff) > ((far >> 8) & 0xff), "brighter when closer (%06x -> %06x)", static_cast<unsigned>(far), static_cast<unsigned>(near));
+  CHECK((near & 0xff00ffu) == 0 && near != kLedGreen, "close is bright but not the full catch level");
+  // Catch it: a short green flash, then off, and the knob is live.
+  bool saw_green = false;
+  for (int i = 0; i < 200; ++i) {
+    rig.raw[0] = Raw(0.58f - i * 0.0004f);
+    rig.Update();
+    if (!rig.cs.locked(0) && rig.cs.led(BUTTON_EXT) == kLedGreen) saw_green = true;
+  }
+  CHECK(!rig.cs.locked(0), "caught");
+  CHECK(saw_green, "a catch flashes green");
+  for (int i = 0; i < 400; ++i) rig.Update();
+  for (int b = 0; b < kNumButtons; ++b) CHECK(rig.cs.led(b) == kLedOff, "off after the flash, button %d", b);
+  // Live again: turning changes the hits.
+  rig.Turn(0, 1.0f);
+  CHECK(rig.V(0, PAGE_HITS) == 16, "live after catching");
+  for (int b = 0; b < kNumButtons; ++b) CHECK(rig.cs.led(b) == kLedOff, "no LED while the knob is live, button %d", b);
+  // Two knobs waiting: the nearer one decides.
+  Rig r2;
+  r2.Turn(0, 0.0f); r2.Turn(0, 0.5f); r2.Turn(1, 0.0f); r2.Turn(1, 0.25f);
+  r2.Press(BUTTON_GATE); r2.Turn(0, 0.95f); r2.Turn(1, 0.95f); r2.Release(BUTTON_GATE);
+  r2.Turn(0, 0.9f);               // far (0.4 from 0.5)
+  const uint32_t one = r2.cs.led(BUTTON_EXT);
+  r2.Turn(1, 0.35f);              // near (0.1 from 0.25)
+  const uint32_t both = r2.cs.led(BUTTON_EXT);
+  CHECK(((both >> 8) & 0xff) > ((one >> 8) & 0xff), "nearest waiting knob decides");
+}
+
 int main() {
   TestKnobPosition();
   TestQuantize();
@@ -670,6 +796,9 @@ int main() {
   TestHeavyKnobNoise();
   TestFuzz();
   TestEndToEnd();
+  TestSixteenStepLimit();
+  TestBootFollowsKnobs();
+  TestHitsPickupLed();
   TestRng();
   printf("%d checks, %d failures\n", g_checks, g_failures);
   if (g_failures == 0) printf("ALL CONTROL TESTS PASSED\n");

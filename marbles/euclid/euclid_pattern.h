@@ -15,12 +15,16 @@ namespace marbles {
 namespace euclid {
 
 const int kMinSteps = 1;
-const int kMaxSteps = 32;
+// The module's step limit (knobs, channels). The pattern builder itself still
+// handles up to kBuilderMaxSteps, and old saved settings with up to that many
+// steps are still accepted (they are clamped to kMaxSteps when applied).
+const int kMaxSteps = 16;
+const int kBuilderMaxSteps = 32;
 
 // Builds the Euclidean pattern for `hits` hits spread over `steps` steps
 // (Bjorklund's algorithm), then rotates it `rotation` steps later in time.
 //
-// Inputs are clamped: steps to 1..32, hits to 0..steps. Rotation is taken
+// Inputs are clamped: steps to 1..32 (kBuilderMaxSteps), hits to 0..steps. Rotation is taken
 // modulo steps, and negative values rotate the other way.
 //
 // Only the lowest `steps` bits of the result can be set.

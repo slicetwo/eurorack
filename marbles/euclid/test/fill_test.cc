@@ -275,11 +275,37 @@ static void TestIndependent() {
   }
 }
 
+// An open jack reads a little off zero. Inside the dead zone nothing happens;
+// full scale is still full scale; just outside the zone the effect starts.
+static void TestDeadZone() {
+  for (int steps = 1; steps <= 16; ++steps) {
+    for (int depth = 0; depth <= 100; depth += 25) {
+      FillCv f;
+      for (int i = -400; i <= 400; ++i) {
+        const float cv = i * 0.0001f;  // +-0.04, inside the zone even with the 1.06 gain
+        CHECK(f.Process(cv, depth, steps) == 0, "cv %.4f inside the dead zone gives 0 (steps %d depth %d)", cv, steps, depth);
+      }
+    }
+  }
+  FillCv top, bottom;
+  CHECK(top.Process(1.0f, 100, 16) == 16, "+full scale still reaches +steps");
+  CHECK(bottom.Process(-1.0f, 100, 16) == -16, "-full scale still reaches -steps");
+  FillCv g;
+  CHECK(g.Process(0.5f, 100, 16) > 0, "a real CV still works");
+  // Slow drift of an open jack around zero never moves the hits.
+  FillCv n;
+  for (int i = 0; i < 20000; ++i) {
+    const float cv = 0.045f * sinf(i * 0.001f);
+    CHECK(n.Process(cv, 100, 16) == 0, "drift %.4f stays at 0", cv);
+  }
+}
+
 int main() {
   TestZeroAndFullScale();
   TestMonotonicSweep();
   TestBoundsFuzz();
   TestNoise();
+  TestDeadZone();
   TestOffsetReachesChannel();
   TestDepthPage();
   TestKnobsUnaffected();

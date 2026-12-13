@@ -471,10 +471,10 @@ void ProcessStage3(IOBuffer::Block* block, size_t size) {
     block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
     block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;
     block->gate_output[2][i + kGateDelay] = (bits & 0x04) != 0;
-    block->cv_output[1][i] = DacCode(1, (bits & 0x08) ? 5.0f : 0.0f);
-    block->cv_output[2][i] = DacCode(2, (bits & 0x10) ? 5.0f : 0.0f);
-    block->cv_output[3][i] = DacCode(3, (bits & 0x20) ? 5.0f : 0.0f);
-    block->cv_output[0][i] = DacCode(0, (bits & 0x40) ? 5.0f : 0.0f);
+    block->cv_output[0][i] = DacCode(0, (bits & 0x08) ? 5.0f : 0.0f);
+    block->cv_output[1][i] = DacCode(1, (bits & 0x10) ? 5.0f : 0.0f);
+    block->cv_output[2][i] = DacCode(2, (bits & 0x20) ? 5.0f : 0.0f);
+    block->cv_output[3][i] = DacCode(3, (bits & 0x40) ? 5.0f : 0.0f);
   }
 
   for (size_t i = 0; i < kNumGateOutputs; ++i) {
@@ -577,10 +577,12 @@ void ProcessStage4(IOBuffer::Block* block, size_t size) {
     block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
     block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;
     block->gate_output[2][i + kGateDelay] = (bits & 0x04) != 0;
-    block->cv_output[1][i] = DacCode(1, (bits & 0x08) ? 5.0f : 0.0f);
-    block->cv_output[2][i] = DacCode(2, (bits & 0x10) ? 5.0f : 0.0f);
-    block->cv_output[3][i] = DacCode(3, (bits & 0x20) ? 5.0f : 0.0f);
-    block->cv_output[0][i] = DacCode(0, clock.master_high ? 5.0f : 0.0f);
+    // Output layout: Four, Five, Six on the three DAC jacks next to the T
+    // jacks, and the master clock on the last DAC jack.
+    block->cv_output[0][i] = DacCode(0, (bits & 0x08) ? 5.0f : 0.0f);
+    block->cv_output[1][i] = DacCode(1, (bits & 0x10) ? 5.0f : 0.0f);
+    block->cv_output[2][i] = DacCode(2, (bits & 0x20) ? 5.0f : 0.0f);
+    block->cv_output[3][i] = DacCode(3, clock.master_high ? 5.0f : 0.0f);
   }
 
   for (size_t i = 0; i < kNumGateOutputs; ++i) {
@@ -707,6 +709,20 @@ const int stage5_knob_channel[euclid::kNumChannels] = {
   ADC_CHANNEL_X_STEPS,
 };
 
+// The CV jack that feeds each channel's fill. The panel lays them out as
+// One, Two, Five, Six on the upper row and Three, Four on the next, so the
+// jacks are no longer in channel order: channel 1 reads the jack that sits
+// beside the T2 knob, channel 2 the T3 jack, channel 3 the T1 jack, and
+// channels 5 and 6 swap.
+const int stage5_fill_jack[euclid::kNumChannels] = {
+  ADC_CHANNEL_T_BIAS,
+  ADC_CHANNEL_T_JITTER,
+  ADC_CHANNEL_T_RATE,
+  ADC_CHANNEL_X_SPREAD,
+  ADC_CHANNEL_X_STEPS,
+  ADC_CHANNEL_X_BIAS,
+};
+
 void ProcessStage5(IOBuffer::Block* block, size_t size) {
   float stage5_parameters[kNumParameters];
   GateFlags stage5_hidden_gates[kNumParameters];
@@ -780,8 +796,8 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
   // Fill CV: the calibrated CV of each channel's jack, with +-5 V as +-1. (The
   // T RATE jack is scaled by the reader to 12 per volt, so +-60.)
   for (int c = 0; c < euclid::kNumChannels; ++c) {
-    float cv = cv_reader.channel(stage5_knob_channel[c]).cv();
-    if (stage5_knob_channel[c] == ADC_CHANNEL_T_RATE) cv *= (1.0f / 60.0f);
+    float cv = cv_reader.channel(stage5_fill_jack[c]).cv();
+    if (stage5_fill_jack[c] == ADC_CHANNEL_T_RATE) cv *= (1.0f / 60.0f);
     stage5_surface.SetFillOffset(
         c,
         stage5_fill[c].Process(
@@ -814,9 +830,12 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     stage5_clock.RestartInternal();
     stage5_length.HoldTempo(length_knob);
   }
+  // Tap tempo blinks the EXT LED; otherwise it shows the control surface's
+  // hits-pickup brightness (dim when a locked hits knob is far from its value).
   ui.euclid_set_led(
       euclid::BUTTON_EXT,
-      stage5_tap.led(stage5_ms) ? euclid::kLedGreen : euclid::kLedOff);
+      stage5_tap.led(stage5_ms) ? euclid::kLedGreen
+                                : stage5_surface.led(euclid::BUTTON_EXT));
   // A completed save flashes the EXT LED once.
   if (stage5_saved_once &&
       euclid::SaveBlipShowing(stage5_ms - stage5_last_save_ms)) {
@@ -939,7 +958,8 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
               static_cast<uint32_t>(clock.interval[g]),
               channel.gate_pct(),
               channel.random_pct(),
-              stage5_rng.Float01());
+              stage5_rng.Float01(),
+              channel.StepsToNextHit(clock.step_index[g]));
           stage5_engine.Fire(c, length);
         }
       }
@@ -959,10 +979,12 @@ void ProcessStage5(IOBuffer::Block* block, size_t size) {
     block->gate_output[0][i + kGateDelay] = (bits & 0x01) != 0;
     block->gate_output[1][i + kGateDelay] = (bits & 0x02) != 0;
     block->gate_output[2][i + kGateDelay] = (bits & 0x04) != 0;
-    block->cv_output[1][i] = DacCode(1, (bits & 0x08) ? 5.0f : 0.0f);
-    block->cv_output[2][i] = DacCode(2, (bits & 0x10) ? 5.0f : 0.0f);
-    block->cv_output[3][i] = DacCode(3, (bits & 0x20) ? 5.0f : 0.0f);
-    block->cv_output[0][i] = DacCode(0, clock.master_high ? 5.0f : 0.0f);
+    // Output layout: Four, Five, Six on the three DAC jacks next to the T
+    // jacks, and the master clock on the last DAC jack.
+    block->cv_output[0][i] = DacCode(0, (bits & 0x08) ? 5.0f : 0.0f);
+    block->cv_output[1][i] = DacCode(1, (bits & 0x10) ? 5.0f : 0.0f);
+    block->cv_output[2][i] = DacCode(2, (bits & 0x20) ? 5.0f : 0.0f);
+    block->cv_output[3][i] = DacCode(3, clock.master_high ? 5.0f : 0.0f);
   }
 
   for (size_t i = 0; i < kNumGateOutputs; ++i) {

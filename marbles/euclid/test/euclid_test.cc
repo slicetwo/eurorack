@@ -529,12 +529,120 @@ static void TestStage3Signals() {
   CHECK(min_run == 4000 && max_run == 4000, "stage 3 gate lengths %u to %u samples, expected 4000", min_run, max_run);
 }
 
+// The random gate can reach the next hit of the pattern, not just the next step.
+static void TestRandomGateWindow() {
+  Rng rng(777);
+  const uint32_t interval = 4000;
+  // Window 1 is exactly the old behaviour.
+  for (int i = 0; i < 2000; ++i) {
+    const int e = rng.Range(1, 99), b = rng.Range(0, 100);
+    const float r = rng.Float01();
+    CHECK(ComputeGateLength(interval, e, b, r, 1) == ComputeGateLength(interval, e, b, r),
+          "window 1 differs from the default");
+  }
+  // Random amount 0: the window does not matter.
+  for (int w = 1; w <= 16; ++w) {
+    CHECK(ComputeGateLength(interval, 30, 0, 0.9f, w) == ComputeGateLength(interval, 30, 0, 0.9f, 1),
+          "random 0 changed with window %d", w);
+  }
+  // Random 100: lengths spread from the base to 99 percent of the window.
+  for (int w = 2; w <= 16; w *= 2) {
+    uint32_t lo = 0xffffffff, hi = 0;
+    for (int i = 0; i < 20000; ++i) {
+      const uint32_t len = ComputeGateLength(interval, 25, 100, rng.Float01(), w);
+      if (len < lo) lo = len;
+      if (len > hi) hi = len;
+    }
+    const double window = static_cast<double>(interval) * w;
+    CHECK(lo >= 1000 - 2 && lo <= 1000 + 60, "window %d: min %u, expected about the 25 percent base", w, lo);
+    CHECK(hi <= window * 0.99 + 2 && hi >= window * 0.97, "window %d: max %u, expected about %.0f", w, hi, window * 0.99);
+    CHECK(hi <= interval * w - kMinGapSamples, "window %d leaves no gap", w);
+  }
+  // Random 50: the middle of the way.
+  uint32_t hi50 = 0;
+  for (int i = 0; i < 20000; ++i) {
+    const uint32_t len = ComputeGateLength(interval, 25, 50, rng.Float01(), 8);
+    if (len > hi50) hi50 = len;
+  }
+  const double expect50 = 1000 + 0.5 * (0.99 * 32000 - 1000);
+  CHECK(hi50 <= expect50 + 5 && hi50 >= expect50 - 400, "random 50 max %u, expected about %.0f", hi50, expect50);
+
+  // StepsToNextHit: the gaps of every pattern add up to its length, and
+  // match a plain scan.
+  for (int steps = 1; steps <= kMaxSteps; ++steps) {
+    for (int hits = 0; hits <= steps; ++hits) {
+      for (int rot = 0; rot < steps; rot += (steps > 8 ? 3 : 1)) {
+        EuclidChannel ch;
+        ch.SetSteps(steps); ch.SetHits(hits); ch.SetRotation(rot);
+        ch.Tick(0, 0);  // commit
+        if (hits == 0) continue;
+        int sum = 0;
+        for (int p = 0; p < steps; ++p) {
+          if (!PatternHit(ch.mask(), p)) continue;
+          const int k = ch.StepsToNextHit(static_cast<uint32_t>(p));
+          sum += k;
+          int scan = 1;
+          while (!PatternHit(ch.mask(), (p + scan) % steps)) ++scan;
+          CHECK(k == scan && k >= 1 && k <= steps, "steps %d hits %d rot %d at %d: %d vs %d", steps, hits, rot, p, k, scan);
+        }
+        CHECK(sum == steps, "gaps of %d/%d rot %d sum to %d, not %d", hits, steps, rot, sum, steps);
+      }
+    }
+  }
+  // The two examples: 8 hits in 16 steps are 2 apart, 2 hits in 16 are 8 apart, one hit 16.
+  {
+    EuclidChannel a; a.SetSteps(16); a.SetHits(8); a.Tick(0, 0);
+    CHECK(a.StepsToNextHit(0) == 2, "8/16 gap");
+    EuclidChannel b; b.SetSteps(16); b.SetHits(2); b.Tick(0, 0);
+    CHECK(b.StepsToNextHit(0) == 8, "2/16 gap");
+    EuclidChannel c; c.SetSteps(16); c.SetHits(1); c.Tick(0, 0);
+    CHECK(c.StepsToNextHit(0) == 16, "1/16 gap");
+  }
+
+  // Through the real engine: 8 hits in 16 steps, random 100, gates up to almost
+  // two steps long, never touching the next gate, with a real gap before it.
+  {
+    EuclidChannel ch; ch.SetSteps(16); ch.SetHits(8); ch.set_gate_pct(10); ch.set_random_pct(100);
+    GateEngine engine; GateWatch w;
+    uint32_t longest = 0, cur = 0;
+    for (uint32_t step = 0; step < 400; ++step) {
+      if (ch.Tick(step, 0)) {
+        engine.Fire(0, ComputeGateLength(interval, ch.gate_pct(), ch.random_pct(), rng.Float01(), ch.StepsToNextHit(step)));
+      }
+      for (uint32_t s = 0; s < interval; ++s) {
+        const bool v = (engine.Process() & 1) != 0;
+        w.Step(v);
+        if (v) { ++cur; if (cur > longest) longest = cur; } else cur = 0;
+      }
+    }
+    CHECK(longest > interval * 3 / 2 && longest <= interval * 2 - kMinGapSamples, "longest gate %u samples", longest);
+    CHECK(w.min_low_gap >= kMinGapSamples, "gap %u before the next gate", w.min_low_gap);
+    CHECK(w.high_count == 200, "expected 200 gates, saw %u", w.high_count);
+  }
+  // Fill modulation: the pattern gets denser while a long gate is high. The old
+  // gate is cut cleanly; there is still a real gap and no extra gates.
+  {
+    EuclidChannel ch; ch.SetSteps(16); ch.SetHits(2); ch.set_gate_pct(10); ch.set_random_pct(100);
+    GateEngine engine; GateWatch w;
+    for (uint32_t step = 0; step < 320; ++step) {
+      if (step % 7 == 3) ch.SetHits(1 + static_cast<int>(step % 13));   // the fill CV moving
+      if (ch.Tick(step, 0)) {
+        engine.Fire(0, ComputeGateLength(interval, ch.gate_pct(), ch.random_pct(), 0.999f, ch.StepsToNextHit(step)));
+      }
+      for (uint32_t s = 0; s < interval; ++s) w.Step((engine.Process() & 1) != 0);
+    }
+    CHECK(w.min_low_gap >= kMinGapSamples, "fill change: gap %u", w.min_low_gap);
+    CHECK(w.min_high >= kMinGateSamples, "fill change: runt gate %u", w.min_high);
+  }
+}
+
 int main() {
   TestKnownPatterns();
   TestAllPatterns();
   TestRotation();
   TestClamping();
   TestGateLength();
+  TestRandomGateWindow();
   TestGateEngineBasic();
   TestStagedChanges();
   TestGroupIndependence();

@@ -30,8 +30,8 @@ inline int Min(int a, int b) { return a < b ? a : b; }
 // The result is a maximally even pattern. It is returned as a "natural"
 // Bjorklund bit string with its first step at bit 0 (before any rotation).
 uint32_t Bjorklund(int hits, int steps) {
-  Run a[kMaxSteps];
-  Run b[kMaxSteps];
+  Run a[kBuilderMaxSteps];
+  Run b[kBuilderMaxSteps];
   int na = hits;
   int nb = steps - hits;
   for (int i = 0; i < na; ++i) {
@@ -85,7 +85,7 @@ uint32_t Bjorklund(int hits, int steps) {
 
 uint32_t BuildPattern(int hits, int steps, int rotation) {
   if (steps < kMinSteps) steps = kMinSteps;
-  if (steps > kMaxSteps) steps = kMaxSteps;
+  if (steps > kBuilderMaxSteps) steps = kBuilderMaxSteps;
   if (hits < 0) hits = 0;
   if (hits > steps) hits = steps;
 

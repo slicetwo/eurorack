@@ -265,15 +265,26 @@ static void TestFuzz() {
     for (int b = 0; b < kNumButtons; ++b) {
       const uint32_t c = rig.cs.led(b);
       CHECK((c & ~0xffff00u) == 0 && (c & 0xff) == 0, "colour has only red/green bytes");
-      if (b == BUTTON_STEPS || b == BUTTON_ROTATION || b == BUTTON_EXT) {
+      if (b == BUTTON_STEPS || b == BUTTON_ROTATION) {
         CHECK(c == kLedGreen || c == kLedOff, "green-only LED %d shows %06x", b, c);
       }
-      if (b == BUTTON_EXT) CHECK(c == kLedOff, "unused LED %d on", b);
+      if (b == BUTTON_EXT) CHECK(c == kLedOff || (c & 0xff00ffu) == 0, "EXT LED %d shows %06x", b, c);
     }
     int lit = 0;
     for (int b = 0; b < kNumButtons; ++b) if (rig.cs.led(b) != kLedOff) ++lit;
     CHECK(lit <= 1, "at most the held page's LED is lit (%d)", lit);
-    if (rig.cs.page() == PAGE_HITS) CHECK(lit == 0, "idle: all off");
+    if (rig.cs.page() == PAGE_HITS) {
+      // Idle: only the hits-pickup LED (PROBABILITY) may be lit, and only
+      // while some hits knob is still locked.
+      for (int b = 0; b < kNumButtons; ++b) {
+        if (b != kHitsPickupLed) CHECK(rig.cs.led(b) == kLedOff, "idle: LED %d off", b);
+      }
+      if (rig.cs.led(kHitsPickupLed) != kLedOff && rig.cs.led(kHitsPickupLed) != kLedGreen) {   // dim levels only while waiting
+        bool any_locked = false;
+        for (int c = 0; c < kNumChannels; ++c) if (rig.cs.locked(c)) any_locked = true;
+        CHECK(any_locked, "pickup brightness only while a hits knob is locked");
+      }
+    }
     // With nothing waiting on a red-LED page, the LED is solid green.
     const int pb = ControlSurface::ButtonOfPage(rig.cs.page());
     if (rig.cs.page() != PAGE_HITS && pb != BUTTON_STEPS && pb != BUTTON_ROTATION) {
@@ -284,6 +295,24 @@ static void TestFuzz() {
   }
 }
 
+static void TestHitsPickupBrightness() {
+  // Brightness steps as the driver makes them: closer is never dimmer, the
+  // dimmest is still visible, and nothing reaches the full catch level.
+  int previous = 0;
+  for (int i = 0; i <= 100; ++i) {
+    const uint32_t color = ControlSurface::HitsPickupBrightness(i / 100.0f);
+    CHECK((color & 0xff00ffu) == 0, "green only");
+    int on = 0;
+    for (uint32_t ms = 0; ms < 8; ++ms) if (LedPwmColor(color, 1000 + ms)) ++on;
+    CHECK(on >= 1 && on <= 7, "closeness %d: %d of 8 ms on", i, on);
+    CHECK(on >= previous, "brightness fell as the knob got closer (%d -> %d)", previous, on);
+    previous = on;
+  }
+  CHECK(previous == 7, "closest level is 7 of 8, not %d", previous);
+  CHECK(ControlSurface::HitsPickupBrightness(-5.0f) == ControlSurface::HitsPickupBrightness(0.0f), "clamps low");
+  CHECK(ControlSurface::HitsPickupBrightness(9.0f) == ControlSurface::HitsPickupBrightness(1.0f), "clamps high");
+}
+
 int main() {
   TestPwm();
   TestFadeColor();
@@ -291,6 +320,7 @@ int main() {
   TestFadeOnFillPage();
   TestNearestWins();
   TestGreenOnlyButtonsKeepBlinking();
+  TestHitsPickupBrightness();
   TestFuzz();
   printf("%d checks, %d failures\n", g_checks, g_failures);
   if (g_failures == 0) printf("ALL LED TESTS PASSED\n");

@@ -69,6 +69,18 @@ class EuclidChannel {
   int probability_pct() const { return probability_pct_; }
   uint32_t mask() const { return mask_; }
 
+  // Steps from `group_step` to the next hit of the pattern as it stands now
+  // (1 for a hit on the very next step; a lone hit is `steps` away from
+  // itself). Probability is ignored: it is about the pattern, not the dice.
+  // Call after Tick() so staged changes are already in.
+  int StepsToNextHit(uint32_t group_step) const {
+    const int position = static_cast<int>(group_step % static_cast<uint32_t>(steps_));
+    for (int k = 1; k <= steps_; ++k) {
+      if (PatternHit(mask_, (position + k) % steps_)) return k;
+    }
+    return 1;  // no hits at all: nothing to measure against
+  }
+
   // Call once per clock tick of the channel's group. `group_step` is the
   // group's free-running step counter. `random` is a uniform 32-bit random
   // number. Returns true if the gate should fire.

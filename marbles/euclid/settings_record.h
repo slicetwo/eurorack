@@ -93,9 +93,9 @@ inline bool SettingsEqual(const SavedSettings& a, const SavedSettings& b) {
 inline bool SettingsValid(const SavedSettings& s) {
   for (int c = 0; c < kNumChannels; ++c) {
     const uint8_t* v = s.value[c];
-    if (v[SAVED_HITS] > kMaxSteps) return false;
-    if (v[SAVED_STEPS] < kMinSteps || v[SAVED_STEPS] > kMaxSteps) return false;
-    if (v[SAVED_ROTATION] > kMaxSteps - 1) return false;
+    if (v[SAVED_HITS] > kBuilderMaxSteps) return false;
+    if (v[SAVED_STEPS] < kMinSteps || v[SAVED_STEPS] > kBuilderMaxSteps) return false;
+    if (v[SAVED_ROTATION] > kBuilderMaxSteps - 1) return false;
     if (v[SAVED_GATE] < 1 || v[SAVED_GATE] > 99) return false;
     if (v[SAVED_RANDOM] > 100) return false;
     if (v[SAVED_PROBABILITY] > 100) return false;
